@@ -1,0 +1,135 @@
+#cloud-config
+hostname: ltc-prod-vm
+package_update: true
+packages: 
+  - git
+  - vim
+  - ca-certificates
+  - curl
+  - gnupg
+  - certbot
+  - python3-certbot-nginx
+  - btop
+write_files:
+  - path: /tmp/docker.sources
+    permissions: "0644"
+    owner: root:root
+    content: |
+      Types: deb
+      URIs: https://download.docker.com/linux/debian
+      Suites: trixie
+      Components: stable
+      Architectures: amd64
+      Signed-By: /etc/apt/keyrings/docker.asc
+  - path: /root/.ssh/github_deploy_key
+    permissions: "0600"
+    owner: root:root
+    encoding: b64
+    content: ${deploy_key_base64}
+  - path: /root/.ssh/config
+    permissions: "0600"
+    owner: root:root
+    content: |
+      Host github.com
+        HostName github.com
+        User git
+        IdentityFile /root/.ssh/github_deploy_key
+        IdentitiesOnly yes
+  - path: /tmp/.env
+    permissions: "0644"
+    owner: root:root
+    content: |
+      DB_HOST="database"
+      DB_PORT=5432
+      DB_USER="user"
+      DB_PASSWORD="${db_password}"
+      DB_NAME="prod_db"
+      DJANGO_ADMIN_USER="admin"
+      DJANGO_ADMIN_EMAIL="admin@example.com"
+      DJANGO_ADMIN_PASSWORD="${admin_password}"
+      DJANGO_DEBUG=0
+      DJANGO_ALLOWED_HOSTS="localhost,127.0.0.1,backend,${app_url}"
+      CSRF_TRUSTED_ORIGINS="https://${app_url}"
+      BACKEND_API_BASE_URL="http://backend:8000"
+      LTC_DEMO_MODE=0
+  - path: /etc/nginx/ssl/ltc/fullchain.pem
+    permissions: "0600"
+    owner: root:root
+    encoding: b64
+    content: ${ssl_fullchain}
+  - path: /etc/nginx/ssl/ltc/privkey.pem
+    permissions: "0600"
+    owner: root:root
+    encoding: b64
+    content: ${ssl_privkey}
+  - path: /etc/nginx/sites-available/ltc
+    permissions: "0644"
+    owner: root:root
+    content: |
+      server {
+        listen 80;
+        server_name ${app_url};
+
+        return 301 https://$host$request_uri;
+      }
+
+      server {
+        listen 443 ssl;
+        server_name ${app_url};
+        ssl_certificate /etc/nginx/ssl/ltc/fullchain.pem;
+        ssl_certificate_key /etc/nginx/ssl/ltc/privkey.pem;
+        ssl_protocols TLSv1.2 TLSv1.3;
+        ssl_ciphers HIGH:!aNULL:!MD5;
+
+        location ^~ /admin {
+              proxy_set_header Host $host;
+              proxy_set_header X-Real-IP $remote_addr;
+              proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+              proxy_set_header X-Forwarded-Proto $scheme;
+              proxy_set_header X-Forwarded-Host $host;
+              proxy_set_header X-Forwarded-Port $server_port;
+              proxy_pass http://localhost:8000;
+        }
+
+        location ^~ /static/admin {
+              proxy_set_header Host $host;
+              proxy_set_header X-Real-IP $remote_addr;
+              proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+              proxy_set_header X-Forwarded-Proto $scheme;
+              proxy_set_header X-Forwarded-Host $host;
+              proxy_set_header X-Forwarded-Port $server_port;
+              proxy_pass http://localhost:8000;
+        }
+
+        location / {
+              proxy_set_header Host $host;
+              proxy_set_header X-Real-IP $remote_addr;
+              proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+              proxy_set_header X-Forwarded-Proto $scheme;
+              proxy_set_header X-Forwarded-Host $host;
+              proxy_set_header X-Forwarded-Port $server_port;
+              proxy_pass http://localhost:3000;
+        }
+      }
+runcmd:
+  - fallocate -l 4G /swapfile || dd if=/dev/zero of=/swapfile bs=1M count=4096
+  - chmod 600 /swapfile
+  - mkswap /swapfile
+  - swapon /swapfile
+  - echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  - install -m 0755 -d /etc/apt/keyrings
+  - curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+  - chmod a+r /etc/apt/keyrings/docker.asc
+  - mv /tmp/docker.sources /etc/apt/sources.list.d/docker.sources
+  - apt update
+  - DEBIAN_FRONTEND=noninteractive apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  - systemctl enable --now docker
+  - ssh-keyscan -H github.com >> /root/.ssh/known_hosts
+  - chmod 0644 /root/.ssh/known_hosts
+  - git clone --depth=1 git@github.com:LTC-Devs/App.git /root/app
+  - cp /tmp/.env /root/app/.env
+  - COMPOSE_PARALLEL_LIMIT=1 docker compose -f /root/app/compose.yaml --env-file /root/app/.env up --build -d --wait
+  - ln -s /etc/nginx/sites-available/ltc /etc/nginx/sites-enabled/ltc
+  - rm /etc/nginx/sites-enabled/default
+  - systemctl enable --now nginx
+  - systemctl reload nginx
