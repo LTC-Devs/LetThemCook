@@ -1,50 +1,80 @@
 "use client";
 
-import { Home, ShoppingBag, Refrigerator } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { motion } from "framer-motion";
+import { Home, ShoppingBag, Refrigerator, BookOpen } from "lucide-react";
 
-const NAV_ITEMS = [
-  { path: "/", icon: Home, label: "Start" },
-  { path: "/shopping", icon: ShoppingBag, label: "Lista zakupów" },
-  { path: "/pantry", icon: Refrigerator, label: "Spiżarnia" },
+const MOBILE_NAV_ITEMS = [
+  { href: "/", label: "Start", icon: Home },
+  { href: "/shopping", label: "Lista zakupów", icon: ShoppingBag },
+  { href: "/pantry", label: "Spiżarnia", icon: Refrigerator },
 ];
+
+const DESKTOP_NAV_ITEMS = [
+  { href: "/", label: "Start", icon: Home },
+  { href: "/recipes", label: "Przepisy", icon: BookOpen },
+  { href: "/shopping", label: "Lista zakupów", icon: ShoppingBag },
+  { href: "/pantry", label: "Spiżarnia", icon: Refrigerator },
+];
+
+export function DesktopNav() {
+  const pathname = usePathname();
+
+  return (
+    <nav
+      aria-label="Nawigacja główna"
+      className="hidden md:flex items-center gap-1 bg-white/80 border border-[#F2ECE4] p-1 rounded-2xl shadow-xs"
+    >
+      {DESKTOP_NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+        const isActive =
+          href === "/" ? pathname === "/" : pathname.startsWith(href);
+
+        return (
+          <Link
+            key={href}
+            href={href}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm transition-colors whitespace-nowrap ${
+              isActive
+                ? "bg-[#FDECE4] text-[#C24B36] font-bold"
+                : "text-[#6C5D53] hover:text-[#2D2623] hover:bg-[#FDFBF7] font-medium"
+            }`}
+          >
+            <Icon size={17} strokeWidth={isActive ? 2.4 : 2} />
+            <span>{label}</span>
+          </Link>
+        );
+      })}
+    </nav>
+  );
+}
 
 export default function BottomNav() {
   const pathname = usePathname();
 
   return (
-    <nav className="w-full bg-[#FDFBF7] border-t border-[#F2ECE4] px-6 py-4 flex justify-between items-center z-50 relative">
-      {NAV_ITEMS.map((item) => {
-        const isActive = pathname === item.path;
-        const Icon = item.icon;
-        
+    <nav className="fixed bottom-0 left-0 right-0 z-30 md:hidden bg-[#FDFBF7]/95 backdrop-blur-md border-t border-[#F2ECE4] px-3 py-2 flex items-center justify-around">
+      {MOBILE_NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+        const isActive =
+          href === "/" ? pathname === "/" : pathname.startsWith(href);
+
         return (
-          <Link 
-            key={item.path} 
-            href={item.path} 
-            className="relative flex flex-col items-center gap-1 w-20 active:scale-95 transition-transform"
+          <Link
+            key={href}
+            href={href}
+            className={`flex flex-col items-center justify-center gap-1 px-4 py-2 min-w-[78px] rounded-2xl transition-colors whitespace-nowrap active:scale-95 ${
+              isActive
+                ? "bg-[#FDECE4] text-[#C24B36]"
+                : "text-[#8C837C] hover:text-[#2D2623]"
+            }`}
           >
-            <Icon 
-              size={24} 
-              strokeWidth={isActive ? 2.5 : 2} 
-              className={`transition-colors duration-300 relative z-10 ${isActive ? 'text-[#C24B36]' : 'text-[#9F9995]'}`} 
-            />
-            <span className={`text-[10px] transition-colors duration-300 relative z-10 ${isActive ? 'font-bold text-[#C24B36]' : 'font-medium text-[#9F9995]'}`}>
-              {item.label}
+            <Icon size={21} strokeWidth={isActive ? 2.4 : 2} />
+            <span
+              className={`text-[11px] leading-none ${
+                isActive ? "font-bold" : "font-medium"
+              }`}
+            >
+              {label}
             </span>
-            
-            {/* Animated background pill for active state */}
-            {isActive && (
-              <motion.div 
-                layoutId="bottom-nav-active"
-                initial={{ opacity: 0, scale: 0.8 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ type: "spring", stiffness: 300, damping: 25 }}
-                className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-16 h-12 bg-[#F4CBB3]/30 rounded-xl"
-              />
-            )}
           </Link>
         );
       })}

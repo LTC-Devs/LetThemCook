@@ -13,6 +13,8 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 from pathlib import Path
 from os import environ
 
+from django.conf.global_settings import AUTH_USER_MODEL
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -48,16 +50,20 @@ INSTALLED_APPS = [
     'pgtrigger',
     'pghistory',
     'rest_framework',
+    'drf_spectacular',
+    'rest_framework.authtoken',
     'products.apps.ProductsConfig',
     'recipes.apps.RecipesConfig',
     'users.apps.UsersConfig',
     'pantry.apps.PantryConfig',
     'recommendations.apps.RecommendationsConfig',
     'shopping.apps.ShoppingConfig',
+    'accounts.apps.AccountsConfig'
 ]
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -190,7 +196,23 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+WHITENOISE_USE_FINDERS = True
+
+REST_FRAMEWORK = {
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+    "DEFAULT_AUTHENTICATION_CLASSES": ["rest_framework.authentication.TokenAuthentication"],
+}
+
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'LetThemCook API',
+    'VERSION': '1.0.0',
+    'SERVE_INCLUDE_SCHEMA': False,
+}
 
 
 # Email
 # https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
+
+
+# Authentication
+AUTH_USER_MODEL = "accounts.User"

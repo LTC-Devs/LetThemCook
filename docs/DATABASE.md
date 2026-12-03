@@ -1,3 +1,5 @@
+>**UPDATE (master)**: własny model `accounts.User` (`email`), `UserSettings.measurement_system` (`metric`/`imperial`), `UserSettings.blocked_ingredients` (M2M do `Ingredient`) oraz `Category.meal_type`.
+
 >**UPDATE model v3** (feat/database-diagram): modele zgodne z nowym diagramem — `Recipe.name`, `base_servings`, bez `source_number`, bez `Cookbook`; `RecipeItem.quantity_note` zamiast `position`/`raw_text`/`comment`; `UserSettings` (`default_servings`, klucz `user_id`) zamiast `UserPreferences`; `PantryItem.expires_at`; bez `PlannedMeal.meal_type` i `RecipeRating.updated_at`.
 
 >**UPDATE model v2** (feat/database), w skrócie: usunięcie shopping listy, diety/ alergeny teraz w jednym `IngredientFeature` (`kind`: diet / allergen etc.), bezpośrednie plany posiłków `user <-> PlannedMeal`
@@ -25,7 +27,7 @@ uv run python manage.py makemigrations
 ![DB physical model](database.png)
 mermaid: [database.mmd](database.mmd)
 
-`User` oznacza standardowy model Django, wskazywany w kodzie przez `settings.AUTH_USER_MODEL`. Relacje M:N są realizowane przez tabele pośrednie
+`User` oznacza własny model `accounts.User` (wskazywany przez `settings.AUTH_USER_MODEL`), z logowaniem przez `email`. Relacje M:N są realizowane przez tabele pośrednie.
 
 
 ### Diety i alergie
@@ -37,7 +39,7 @@ mermaid: [database.mmd](database.mmd)
 **UserFeaturePref**
 - `level`: dislike / avoid / allergy / prefer
 
-Do składników przypisywane jest wiele features, użytkownik może mieć preferencje ustawione dla każdego feature wg. `level`.
+Do składników przypisywane jest wiele features, użytkownik może mieć preferencje ustawione dla każdego feature wg. `level`. Ponadto `UserSettings.blocked_ingredients` (M2M do `Ingredient`) pozwala na twarde wykluczenie konkretnych składników, a `UserSettings.measurement_system` przechowuje preferowany system miar (`metric` / `imperial`).
 ### Partie spiżarni i sklep
 
 `PantryItem` reprezentuje partię konkretnego zapasu powiązaną z produktem (`Product`), wskazującym na kanoniczny składnik (`Ingredient`). Dwa opakowania mogą mieć różne daty ważności (`expires_at`). Zmiany statusu (`available`, `consumed`, `discarded`) są automatycznie wersjonowane za pomocą `pghistory`. Ilość (`amount`) zapisywana jest dziesiętnie w jednostce bazowej składnika (`product.ingredient.base_unit`: `g`, `ml`, `pcs`).

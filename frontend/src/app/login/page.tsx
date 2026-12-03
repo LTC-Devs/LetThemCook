@@ -1,5 +1,13 @@
-import AuthClient from "@/components/auth/AuthClient";
+export const instant = false;
 
-export default function LoginPage() {
-  return <AuthClient />;
+import { redirect } from "next/navigation";
+import { getAuthToken } from "@/lib/auth";
+import AuthForm from "@/components/auth/AuthForm";
+
+export default async function LoginPage() {
+  const token = await getAuthToken();
+  if (token) {
+    redirect("/");
+  }
+  return <AuthForm initialMode="login" />;
 }

@@ -9,7 +9,13 @@ from django.db.models import F, Q
 
 class Category(models.Model):
     """Hierarchical chapter/subchapter taxonomy from the book."""
+    class MealType(models.TextChoices):
+        BREAKFAST = "breakfast", "Breakfast"
+        DINNER = "dinner", "Dinner"
+        DESSERT = "dessert", "Dessert"
+        OTHER = "other", "Other"
     name = models.CharField(max_length=200, db_index=True)
+    meal_type = models.CharField(max_length=20, choices=MealType.choices, default=MealType.OTHER)
     parent = models.ForeignKey(
         "self", null=True, blank=True, on_delete=models.PROTECT, related_name="children"
     )

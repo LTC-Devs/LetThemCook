@@ -1,4 +1,4 @@
-"""Small, deterministic 0-100 point scorer used by the LTC demo.
+"""Small, deterministic 0-100 point scorer used by LTC.
 
 No machine learning: each component is shown in the UI and can be explained
 independently. All quantities must use the ingredient's canonical base unit.

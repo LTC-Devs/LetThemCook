@@ -44,7 +44,10 @@ python manage.py runserver
 ```
 
 ## Endpoints
-**TODO** - require updating with new models
+Swagger docs:  
+```  
+api/schema/swagger-ui/
+```
 
 ## Admin panel access
 Aby wejść do panelu administratora Django (Django Admin):

@@ -2,10 +2,11 @@
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import serializers, status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.exceptions import ValidationError
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from pantry.models import PantryItem
@@ -14,7 +15,6 @@ from recipes.models import Recipe
 from recommendations.models import PlannedMeal
 from .repository import build_shopping_list
 from .serializers import ShoppingLineSerializer
-from users.demo import demo_user
 
 
 class PlanRecipeSerializer(serializers.Serializer):
@@ -28,15 +28,30 @@ class PurchaseSerializer(serializers.Serializer):
     )
 
 
+@extend_schema(responses=ShoppingLineSerializer(many=True))
 @api_view(['GET'])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthenticated])
 def shopping_list_view(request):
-    lines = build_shopping_list(demo_user())
+    lines = build_shopping_list(request.user)
     return Response(ShoppingLineSerializer(lines, many=True).data)
 
 
+@extend_schema(
+    request=PlanRecipeSerializer,
+    responses={
+        201: inline_serializer(
+            name='PlanRecipeResponse',
+            fields={
+                'id': serializers.IntegerField(),
+                'recipe_id': serializers.IntegerField(),
+                'servings': serializers.IntegerField(),
+                'planned_for': serializers.DateField(),
+            },
+        )
+    },
+)
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthenticated])
 def plan_recipe_view(request):
     data = PlanRecipeSerializer(data=request.data)
     data.is_valid(raise_exception=True)
@@ -44,7 +59,7 @@ def plan_recipe_view(request):
         Recipe.objects.filter(owner__isnull=True), pk=data.validated_data['recipe_id']
     )
     meal = PlannedMeal.objects.create(
-        user=demo_user(),
+        user=request.user,
         recipe=recipe,
         servings=data.validated_data['servings'],
         planned_for=timezone.localdate(),
@@ -57,13 +72,22 @@ def plan_recipe_view(request):
     )
 
 
+@extend_schema(
+    request=PurchaseSerializer,
+    responses={
+        200: inline_serializer(
+            name='PurchaseResponse',
+            fields={'added': serializers.IntegerField()},
+        )
+    },
+)
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsAuthenticated])
 @transaction.atomic
 def purchase_view(request):
     data = PurchaseSerializer(data=request.data)
     data.is_valid(raise_exception=True)
-    user = demo_user()
+    user = request.user
     # The server calculates amounts; clients can only select currently missing items.
     missing = {line.ingredient.pk: line for line in build_shopping_list(user)}
     selected_ids = set(data.validated_data['ingredient_ids'])

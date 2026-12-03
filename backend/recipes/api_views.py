@@ -9,9 +9,12 @@ from django.core.paginator import Paginator
 from django.db.models import Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
-from django.views.decorators.http import require_GET
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAuthenticated
 
-from .models import Recipe
+from .models import Category, Recipe
 
 
 def _summary(recipe):
@@ -27,12 +30,24 @@ def _decimal(value):
     return str(value) if value is not None else None
 
 
-@require_GET
+@extend_schema(
+    parameters=[
+        OpenApiParameter("q", OpenApiTypes.STR, required=False, description="Szukana fraza (nazwa przepisu lub składnika)"),
+        OpenApiParameter("page", OpenApiTypes.INT, required=False, description="Numer strony"),
+    ],
+    responses={200: OpenApiTypes.OBJECT},
+)
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
 def recipe_list(request):
     # Never expose user-owned private recipes from this public endpoint.
     recipes = (Recipe.objects.filter(owner__isnull=True)
                .select_related("category")
                .order_by("id"))
+
+    meal_type = request.GET.get("meal_type", "")
+    if meal_type in Category.MealType.values:
+        recipes = recipes.filter(category__meal_type=meal_type)
 
     query = request.GET.get("q", "").strip()[:100]
     if query:
@@ -57,7 +72,15 @@ def recipe_list(request):
     })
 
 
-@require_GET
+@extend_schema(
+    parameters=[
+        OpenApiParameter("count", OpenApiTypes.INT, required=False, description="Liczba losowych przepisów (1-10, domyślnie 3)"),
+        OpenApiParameter("exclude", OpenApiTypes.STR, required=False, description="Lista ID przepisów do pominięcia oddzielona przecinkami"),
+    ],
+    responses={200: OpenApiTypes.OBJECT},
+)
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
 def recipe_suggestions(request):
     """Random public cookbook recipes for the homepage (not a saved meal plan)."""
     try:
@@ -90,7 +113,9 @@ def recipe_suggestions(request):
     })
 
 
-@require_GET
+@extend_schema(responses={200: OpenApiTypes.OBJECT})
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
 def recipe_detail(request, recipe_id):
     recipe = get_object_or_404(
         Recipe.objects.filter(owner__isnull=True)

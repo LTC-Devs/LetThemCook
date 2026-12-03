@@ -1,11 +1,15 @@
 erDiagram
     User {
         int id PK
+        string email
+        boolean is_active
+        boolean is_staff
     }
 
     UserSettings {
         int user_id PK, FK
         int default_servings
+        string measurement_system "metric / imperial"
     }
 
     Ingredient {
@@ -23,6 +27,7 @@ erDiagram
     Category {
         int id PK
         string name "e.g. Kisiele"
+        string meal_type "breakfast / dinner / dessert / other"
         int parent_id FK "optional"
     }
 
@@ -94,6 +99,7 @@ erDiagram
     }
 
     User ||--|| UserSettings : configures
+    UserSettings }o--o{ Ingredient : blocks
     User ||--o{ PantryItem : owns
     User ||--o{ PlannedMeal : plans
     User |o--o{ Recipe : owns

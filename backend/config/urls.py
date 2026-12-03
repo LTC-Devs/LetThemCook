@@ -16,15 +16,21 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path, include
+from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView, SpectacularSwaggerView
 from .health import healthz
 
 urlpatterns = [
     path("api/recipes/", include("recipes.urls")),
     path("api/recommendations/", include("recommendations.urls")),
+    path("api/planned-meals/", include("recommendations.planned_meal_urls")),
     path('admin/', admin.site.urls),
     path("api/products/", include("products.urls")),
     path("api/shopping/", include("shopping.urls")),
     path("api/pantry/", include("pantry.urls")),
+    path("api/profile/", include("users.urls")),
     path("api-auth/", include("rest_framework.urls")),
+    path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
+    path("api/schema/swagger-ui/", SpectacularSwaggerView.as_view(url_name="schema"), name="swagger-ui"),
+    path("api/auth/", include("accounts.urls")),
 	path("healthz", healthz)
 ]

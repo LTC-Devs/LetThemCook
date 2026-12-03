@@ -6,6 +6,15 @@ from django.db.models import Q
 class UserSettings(models.Model):
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, primary_key=True, related_name="settings")
     default_servings = models.PositiveSmallIntegerField(default=1)
+    measurement_system = models.CharField(
+        max_length=10,
+        choices=[("metric", "Metric"), ("imperial", "Imperial")],
+        default="metric",
+    )
+    # Strictly excluded ingredient IDs, not free-text keywords or dietary labels.
+    blocked_ingredients = models.ManyToManyField(
+        "recipes.Ingredient", blank=True, related_name="blocked_by_user_settings"
+    )
 
     class Meta:
         constraints = [

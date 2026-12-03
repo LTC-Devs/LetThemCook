@@ -1,144 +1,101 @@
-import type { HomeRecipeSuggestion, RecipeDetail, RecipeListResponse } from "@/types/recipe-api";
+import { redirect } from "next/navigation";
+import { getAuthToken } from "./auth";
 
-/** Server-side API client: import it only from Next.js Server Components. */
-const DJANGO_URL = (process.env.BACKEND_API_BASE_URL ?? process.env.DJANGO_API_BASE_URL ?? "http://127.0.0.1:8000").replace(/\/$/, "");
+const DJANGO_BASE_URL = (
+  process.env.DJANGO_API_URL ||
+  process.env.NEXT_PUBLIC_API_URL ||
+  "http://backend:8000"
+).replace(/\/+$/, "");
 
 export class DjangoApiError extends Error {
-  constructor(public status: number, message: string) {
+  status: number;
+  data?: unknown;
+
+  constructor(status: number, message: string, data?: unknown) {
     super(message);
     this.name = "DjangoApiError";
+    this.status = status;
+    this.data = data;
   }
 }
 
-async function getJson<T>(path: string): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(`${DJANGO_URL}${path}`, {
-      cache: "no-store",
-      headers: { Accept: "application/json" },
-    });
-  } catch {
-    throw new DjangoApiError(0, "Nie można połączyć się z Django (port 8000). Sprawdź, czy backend działa.");
+export interface FetchDjangoOptions extends RequestInit {
+  skipAuth?: boolean;
+  redirectOn401?: boolean;
+}
+
+function extractErrorMessage(data: unknown, fallback: string): string {
+  if (!data || typeof data !== "object") return fallback;
+  const record = data as Record<string, unknown>;
+
+  if (typeof record.detail === "string") return record.detail;
+  if (typeof record.error === "string") return record.error;
+
+  const messages: string[] = [];
+  for (const value of Object.values(record)) {
+    if (typeof value === "string") {
+      messages.push(value);
+    } else if (Array.isArray(value)) {
+      for (const item of value) {
+        if (typeof item === "string") messages.push(item);
+      }
+    }
   }
-  if (!response.ok) {
-    throw new DjangoApiError(response.status, `Django API zwróciło HTTP ${response.status}`);
-  }
-  return (await response.json()) as T;
+  return messages.length > 0 ? messages.join(" ") : fallback;
 }
 
-export async function getRecipes(query = "", page = 1): Promise<RecipeListResponse> {
-  const params = new URLSearchParams();
-  if (query) params.set("q", query);
-  if (page > 1) params.set("page", String(page));
-  const suffix = params.size ? `?${params.toString()}` : "";
-  return getJson<RecipeListResponse>(`/api/recipes/${suffix}`);
-}
-
-
-/** Score-based pantry recommendations, excluding cards currently visible. */
-export async function getHomeRecipeSuggestions(
-  excludedIds: number[] = [],
-  count = 3,
-): Promise<HomeRecipeSuggestion[]> {
-  const params = new URLSearchParams({ count: String(count) });
-  const ids = excludedIds.filter((id) => Number.isSafeInteger(id) && id > 0).slice(0, 30);
-  if (ids.length) params.set("exclude", ids.join(","));
-  const data = await getJson<{ results: HomeRecipeSuggestion[] }>(
-    `/api/recommendations/?${params.toString()}`,
-  );
-  return data.results;
-}
-
-export async function getRecipe(id: number): Promise<RecipeDetail> {
-  return getJson<RecipeDetail>(`/api/recipes/${id}/`);
-}
-
-
-export type ShoppingLine = {
-  ingredient_id: number;
-  ingredient_name: string;
-  unit: string;
-  needed: string;
-  in_stock: string;
-  to_buy: string;
-};
-
-export async function getShoppingList(): Promise<ShoppingLine[]> {
-  return getJson<ShoppingLine[]>("/api/shopping/");
-}
-
-/** Run only on the server: the backend service name is internal to Docker. */
-export async function postShopping<T>(path: string, body: unknown): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(`${DJANGO_URL}${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify(body),
-      cache: "no-store",
-    });
-  } catch {
-    throw new DjangoApiError(0, "Nie można połączyć się z Django.");
-  }
-  if (!response.ok) {
-    throw new DjangoApiError(response.status, `Django API zwróciło HTTP ${response.status}`);
-  }
-  return (await response.json()) as T;
-}
-
-// Pantry uses the same demo user and PostgreSQL stock batches as shopping.
-export type PantryIngredient = {
-  id: number;
-  name: string;
-  unit: "g" | "ml" | "pcs";
-};
-
-export type PantryItem = {
-  id: number;
-  ingredient_id: number;
-  ingredient_name: string;
-  product_name: string;
-  amount: string;
-  unit: "g" | "ml" | "pcs";
-  expires_on: string | null;
-  expiry_status: "none" | "fresh" | "soon" | "expired";
-};
-
-export type PantryPayload = {
-  ingredient_id: number;
-  amount: string;
-  expires_on: string | null;
-};
-
-export function getPantry(): Promise<PantryItem[]> {
-  return getJson<PantryItem[]>("/api/pantry/");
-}
-
-export function getPantryIngredients(): Promise<PantryIngredient[]> {
-  return getJson<PantryIngredient[]>("/api/pantry/ingredients/");
-}
-
-/** Mutations are called by Server Actions, never directly by browser components. */
-export async function mutatePantry<T>(
+export async function fetchDjango<T>(
   path: string,
-  method: "POST" | "PATCH" | "DELETE",
-  body?: PantryPayload,
+  options: FetchDjangoOptions = {}
 ): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(`${DJANGO_URL}${path}`, {
-      method,
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      cache: "no-store",
-    });
-  } catch {
-    throw new DjangoApiError(0, "Nie można połączyć się z Django.");
+  const { skipAuth = false, redirectOn401, headers: customHeaders, ...rest } = options;
+  const method = (rest.method || "GET").toUpperCase();
+  const shouldRedirectOn401 = redirectOn401 ?? (!skipAuth && method === "GET");
+
+  const headers = new Headers(customHeaders);
+  headers.set("Accept", "application/json");
+  if (rest.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
   }
+
+  if (!skipAuth) {
+    const token = await getAuthToken();
+    if (token) {
+      headers.set("Authorization", `Token ${token}`);
+    } else if (shouldRedirectOn401) {
+      redirect("/login");
+    }
+  }
+
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const response = await fetch(`${DJANGO_BASE_URL}${normalizedPath}`, {
+    ...rest,
+    headers,
+    cache: "no-store",
+  });
+
+  if (response.status === 401 && shouldRedirectOn401) {
+    redirect("/auth/clear");
+  }
+
+  if (response.status === 204) {
+    return null as T;
+  }
+
+  const text = await response.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = text;
+    }
+  }
+
   if (!response.ok) {
-    let details = "";
-    try { details = JSON.stringify(await response.json()); } catch { /* optional details */ }
-    throw new DjangoApiError(response.status, `Django API zwróciło HTTP ${response.status}${details ? `: ${details}` : ""}`);
+    const message = extractErrorMessage(parsed, `Błąd serwera (${response.status}).`);
+    throw new DjangoApiError(response.status, message, parsed);
   }
-  return (await response.json()) as T;
+
+  return parsed as T;
 }

@@ -1,247 +1,743 @@
 "use client";
 
-import { useState, useTransition, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
 import AppLayout from "@/components/layout/AppLayout";
-import { Plus, ScanLine, Pencil, Trash2, AlertTriangle, X, Check, Search } from "lucide-react";
-import type { PantryIngredient, PantryItem, PantryPayload } from "@/lib/django";
-import { createPantryAction, updatePantryAction, removePantryAction } from "@/app/pantry/actions";
+import IngredientPicker from "@/components/ui/IngredientPicker";
+import {
+  Plus,
+  ScanLine,
+  Pencil,
+  Trash2,
+  X,
+  Loader2,
+  AlertCircle,
+  Search,
+  RotateCcw,
+} from "lucide-react";
+import {
+  createPantryItem,
+  deletePantryItem,
+  lookupProductByEan,
+  updatePantryItem,
+} from "@/lib/api";
+import {
+  convertFromBaseUnit,
+  convertToBaseUnit,
+  formatQuantity,
+  formatShortDate,
+  getDisplayUnit,
+} from "@/lib/formatters";
+import type {
+  CatalogIngredient,
+  ExpiryStatus,
+  MeasurementSystem,
+  PantryItem,
+  UserSession,
+} from "@/lib/types";
 
-type Props = {
-  initialData: PantryItem[];
-  ingredients: PantryIngredient[];
-  loadError?: string;
+interface ScannerControlsLike {
+  stop: () => void;
+}
+
+interface PantryClientProps {
+  initialItems: PantryItem[];
+  catalog: CatalogIngredient[];
+  measurementSystem: MeasurementSystem;
+  user: UserSession;
+}
+
+const EXPIRY_BADGE: Record<ExpiryStatus, { label: string; className: string } | null> = {
+  none: null,
+  fresh: { label: "Świeże", className: "bg-[#DCE6D0] text-[#3F572E]" },
+  soon: { label: "Kończy się termin", className: "bg-amber-100 text-amber-800" },
+  expired: { label: "Przeterminowane", className: "bg-red-100 text-red-700" },
 };
 
-type Draft = {
-  ingredientId: number | null;
-  ingredientName: string;
-  amount: string;
-  expiresOn: string;
-};
+function findBestCatalogMatch(
+  catalog: CatalogIngredient[],
+  candidates: (string | null | undefined)[]
+): CatalogIngredient | null {
+  const texts = candidates
+    .filter((c): c is string => Boolean(c && c.trim()))
+    .map((c) => c.toLowerCase());
+  if (texts.length === 0) return null;
 
-const EMPTY: Draft = { ingredientId: null, ingredientName: "", amount: "", expiresOn: "" };
-
-function displayUnit(unit: string): string {
-  return unit === "pcs" ? "szt." : unit;
+  for (const text of texts) {
+    const exact = catalog.find((ing) => ing.name.toLowerCase() === text);
+    if (exact) return exact;
+  }
+  for (const text of texts) {
+    const contained = catalog.find((ing) => text.includes(ing.name.toLowerCase()));
+    if (contained) return contained;
+  }
+  return null;
 }
 
-function displayDate(value: string): string {
-  const [year, month, day] = value.split("-");
-  return `${day}.${month}.${year}`;
-}
+export default function PantryClient({
+  initialItems,
+  catalog,
+  measurementSystem,
+  user,
+}: PantryClientProps) {
+  const [items, setItems] = useState<PantryItem[]>(initialItems);
+  const [modalMode, setModalMode] = useState<"add" | "edit" | "scan" | null>(null);
+  const [editingItem, setEditingItem] = useState<PantryItem | null>(null);
 
-function expiryLabel(item: PantryItem): string | null {
-  if (!item.expires_on) return null;
-  if (item.expiry_status === "expired") return `Po terminie: ${displayDate(item.expires_on)}`;
-  if (item.expiry_status === "soon") return `Termin wkrótce: ${displayDate(item.expires_on)}`;
-  return `Ważne do: ${displayDate(item.expires_on)}`;
-}
+  const [selectedIngredient, setSelectedIngredient] = useState<CatalogIngredient | null>(null);
+  const [amountInput, setAmountInput] = useState("");
+  const [expiresOn, setExpiresOn] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [formError, setFormError] = useState("");
+  const [manualHint, setManualHint] = useState<string | null>(null);
 
-export default function PantryClient({ initialData, ingredients, loadError }: Props) {
-  const router = useRouter();
-  const [showForm, setShowForm] = useState(false);
-  const [editingId, setEditingId] = useState<number | null>(null);
-  const [draft, setDraft] = useState<Draft>(EMPTY);
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState("");
-  const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null);
-  const [pending, startTransition] = useTransition();
+  const [eanInput, setEanInput] = useState("");
+  const [isLookingUp, setIsLookingUp] = useState(false);
+  const [scanInfo, setScanInfo] = useState<string | null>(null);
+  const [scanWarning, setScanWarning] = useState<string | null>(null);
+  const [cameraStatus, setCameraStatus] = useState<"idle" | "starting" | "active" | "error">("idle");
+  const [scanAttempt, setScanAttempt] = useState(0);
 
-  const options = ingredients
-    .filter((ingredient) => ingredient.name.toLocaleLowerCase("pl-PL").includes(draft.ingredientName.toLocaleLowerCase("pl-PL")))
-    .slice(0, 8);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const controlsRef = useRef<ScannerControlsLike | null>(null);
 
-  const chosen = ingredients.find((ingredient) => ingredient.id === draft.ingredientId);
+  const userInitial = user?.first_name ? user.first_name.charAt(0) : "U";
 
-  const startAdd = () => {
-    setEditingId(null);
-    setDraft(EMPTY);
-    setShowForm(true);
-    setError("");
-    setPendingDeleteId(null);
-  };
+  useEffect(() => {
+    setItems(initialItems);
+  }, [initialItems]);
 
-  const startEdit = (item: PantryItem) => {
-    setEditingId(item.id);
-    setDraft({
-      ingredientId: item.ingredient_id,
-      ingredientName: item.ingredient_name,
-      amount: String(Number(item.amount)),
-      expiresOn: item.expires_on ?? "",
-    });
-    setShowForm(true);
-    setError("");
-    setPendingDeleteId(null);
-  };
+  const stopCamera = useCallback(() => {
+    if (controlsRef.current) {
+      controlsRef.current.stop();
+      controlsRef.current = null;
+    }
+    const video = videoRef.current;
+    if (video?.srcObject) {
+      const stream = video.srcObject as MediaStream;
+      stream.getTracks().forEach((track) => track.stop());
+      video.srcObject = null;
+    }
+    setCameraStatus("idle");
+  }, []);
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setError("");
-    setMessage("");
-    if (draft.ingredientId === null) {
-      setError("Wybierz składnik z podpowiedzi, nie tylko wpisz jego nazwę.");
+  const resetModal = useCallback(() => {
+    stopCamera();
+    setModalMode(null);
+    setEditingItem(null);
+    setSelectedIngredient(null);
+    setAmountInput("");
+    setExpiresOn("");
+    setFormError("");
+    setManualHint(null);
+    setEanInput("");
+    setScanInfo(null);
+    setScanWarning(null);
+  }, [stopCamera]);
+
+  const handleLookupEan = useCallback(
+    async (rawEan: string) => {
+      setIsLookingUp(true);
+      setScanInfo(null);
+      setScanWarning(null);
+      setFormError("");
+      try {
+        const result = await lookupProductByEan(rawEan);
+        if (result.ok) {
+          const productName =
+            result.upstream_data?.product_name_pl ||
+            result.upstream_data?.generic_name_pl ||
+            result.upstream_data?.product_name ||
+            result.upstream_data?.generic_name ||
+            null;
+
+          const matchNames = (result.matches || []).map((m) => m.data);
+          const matched = findBestCatalogMatch(catalog, [
+            ...matchNames,
+            result.upstream_data?.generic_name_pl,
+            result.upstream_data?.product_name_pl,
+            result.upstream_data?.product_name,
+          ]);
+
+          if (matched) {
+            setSelectedIngredient(matched);
+            setScanInfo(
+              `Rozpoznano: ${productName || result.ean} → „${matched.name}”. Podaj ilość i zapisz.`
+            );
+          } else {
+            setScanWarning(
+              `Znaleziono „${productName || result.ean}”, ale nie udało się automatycznie dopasować składnika. Dodaj ręcznie.`
+            );
+          }
+        } else {
+          setScanWarning(
+            result.error ||
+              "Nie udało się rozpoznać produktu. Możesz dodać składnik ręcznie."
+          );
+        }
+      } finally {
+        setIsLookingUp(false);
+      }
+    },
+    [catalog]
+  );
+
+  useEffect(() => {
+    if (modalMode !== "scan" || selectedIngredient) {
+      stopCamera();
       return;
     }
-    const payload: PantryPayload = {
-      ingredient_id: draft.ingredientId,
-      amount: draft.amount,
-      expires_on: draft.expiresOn || null,
-    };
-    startTransition(async () => {
-      const result = editingId === null
-        ? await createPantryAction(payload)
-        : await updatePantryAction(editingId, payload);
-      if (result.ok) {
-        setMessage(editingId === null ? "Produkt dodany do spiżarni." : "Zapisano zmiany produktu.");
-        setShowForm(false);
-        setEditingId(null);
-        setDraft(EMPTY);
-        router.refresh();
-      } else {
-        setError(result.message ?? "Nie udało się zapisać produktu.");
+
+    let cancelled = false;
+
+    const startScanner = async () => {
+      setCameraStatus("starting");
+      setScanWarning(null);
+
+      if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+        if (!cancelled) {
+          setCameraStatus("error");
+          setScanWarning(
+            "Dostęp do kamery wymaga bezpiecznego połączenia (HTTPS lub localhost). Wpisz kod EAN poniżej."
+          );
+        }
+        return;
       }
-    });
+
+      try {
+        const { BrowserMultiFormatReader } = await import("@zxing/browser");
+        if (cancelled || !videoRef.current) return;
+
+        const reader = new BrowserMultiFormatReader();
+        const controls = await reader.decodeFromConstraints(
+          {
+            video: {
+              facingMode: { ideal: "environment" },
+            },
+          },
+          videoRef.current,
+          (result, _error, activeControls) => {
+            if (!result || cancelled) return;
+            const raw = result.getText().trim();
+            if (/^\d{8,14}$/.test(raw)) {
+              activeControls.stop();
+              controlsRef.current = null;
+              setCameraStatus("idle");
+              setEanInput(raw);
+              void handleLookupEan(raw);
+            }
+          }
+        );
+
+        if (cancelled) {
+          controls.stop();
+          return;
+        }
+        controlsRef.current = controls;
+        setCameraStatus("active");
+      } catch (err) {
+        if (cancelled) return;
+        setCameraStatus("error");
+        const errorName = err instanceof DOMException ? err.name : "";
+        if (errorName === "NotAllowedError" || errorName === "PermissionDeniedError") {
+          setScanWarning(
+            "Odmówiono dostępu do kamery. Zezwól w ustawieniach przeglądarki lub wpisz kod EAN ręcznie."
+          );
+        } else if (errorName === "NotFoundError" || errorName === "DevicesNotFoundError") {
+          setScanWarning("Nie wykryto kamery w urządzeniu. Wpisz kod EAN poniżej.");
+        } else {
+          setScanWarning(
+            "Nie udało się uruchomić kamery. Wpisz kod kreskowy (8–14 cyfr) poniżej."
+          );
+        }
+      }
+    };
+
+    void startScanner();
+
+    return () => {
+      cancelled = true;
+      stopCamera();
+    };
+  }, [modalMode, selectedIngredient, scanAttempt, handleLookupEan, stopCamera]);
+
+  const openAddModal = (hint: string | null = null) => {
+    resetModal();
+    setManualHint(hint);
+    setModalMode("add");
   };
 
-  const remove = (id: number) => {
-    setError("");
-    setMessage("");
-    startTransition(async () => {
-      const result = await removePantryAction(id);
-      if (result.ok) {
-        setPendingDeleteId(null);
-        setMessage("Produkt usunięty z dostępnej spiżarni.");
-        router.refresh();
+  const openScanModal = () => {
+    resetModal();
+    setModalMode("scan");
+  };
+
+  const openEditModal = (item: PantryItem) => {
+    resetModal();
+    const ing = catalog.find((c) => c.id === item.ingredient_id) || {
+      id: item.ingredient_id,
+      name: item.ingredient_name,
+      unit: item.unit,
+    };
+    const displayVal = convertFromBaseUnit(Number(item.amount), item.unit, measurementSystem);
+    setEditingItem(item);
+    setSelectedIngredient(ing);
+    setAmountInput(String(Math.round(displayVal * 100) / 100));
+    setExpiresOn(item.expires_on || "");
+    setModalMode("edit");
+  };
+
+  const handleRescan = () => {
+    setSelectedIngredient(null);
+    setEanInput("");
+    setScanInfo(null);
+    setScanWarning(null);
+    setAmountInput("");
+    setExpiresOn("");
+    setFormError("");
+    setScanAttempt((n) => n + 1);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedIngredient) {
+      setFormError("Wybierz składnik z katalogu.");
+      return;
+    }
+    const parsedDisplay = Number(amountInput.replace(",", "."));
+    if (!parsedDisplay || parsedDisplay <= 0) {
+      setFormError("Podaj poprawną ilość większą od zera.");
+      return;
+    }
+
+    const baseAmount = convertToBaseUnit(parsedDisplay, selectedIngredient.unit, measurementSystem);
+    if (baseAmount < 0.0001) {
+      setFormError("Ilość jest zbyt mała.");
+      return;
+    }
+
+    setIsSaving(true);
+    setFormError("");
+
+    try {
+      if (modalMode === "edit" && editingItem) {
+        const res = await updatePantryItem(editingItem.id, {
+          ingredient_id: selectedIngredient.id,
+          amount: baseAmount,
+          expires_on: expiresOn || null,
+        });
+        if (!res.ok || !res.data) {
+          setFormError(res.error || "Nie udało się zapisać zmian.");
+          return;
+        }
+        setItems((prev) => prev.map((it) => (it.id === editingItem.id ? res.data! : it)));
+        resetModal();
       } else {
-        setError(result.message ?? "Nie udało się usunąć produktu.");
+        const res = await createPantryItem({
+          ingredient_id: selectedIngredient.id,
+          amount: baseAmount,
+          expires_on: expiresOn || null,
+        });
+        if (!res.ok || !res.data) {
+          setFormError(res.error || "Nie udało się dodać składnika.");
+          return;
+        }
+        setItems((prev) => [res.data!, ...prev]);
+        resetModal();
       }
-    });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDelete = async (itemId: number) => {
+    setDeletingId(itemId);
+    try {
+      const res = await deletePantryItem(itemId);
+      if (res.ok) {
+        setItems((prev) => prev.filter((it) => it.id !== itemId));
+      }
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   return (
-    <AppLayout userInitial="L">
-      <h1 className="font-nunito text-[2.1rem] leading-tight font-extrabold text-[#2D2623] tracking-tight mb-2">
-        Spiżarnia
-      </h1>
-      <p className="text-sm text-[#8C837C] mb-6">Produkty zapisane w PostgreSQL · tryb demo</p>
-
-      <div className="flex gap-3 mb-6">
-        <button type="button" onClick={startAdd} disabled={pending || !!loadError}
-          className="flex-1 bg-[#C24B36] text-white rounded-xl py-3 flex items-center justify-center gap-2 font-semibold text-sm shadow-sm disabled:opacity-50 active:scale-95 transition-transform">
-          <Plus size={16} strokeWidth={2.5} /> Dodaj ręcznie
-        </button>
-        <button type="button" disabled title="Skanowanie produktów będzie dostępne w kolejnej wersji"
-          className="flex-1 bg-[#F4CBB3] text-[#2D2623] rounded-xl py-3 flex items-center justify-center gap-2 font-semibold text-sm shadow-sm opacity-60 cursor-not-allowed">
-          <ScanLine size={16} strokeWidth={2.5} /> Skanuj (wkrótce)
-        </button>
-      </div>
-
-      {loadError && <p role="alert" className="mb-4 rounded-xl bg-red-50 text-red-700 p-3 text-sm">{loadError}</p>}
-      {message && <p role="status" className="mb-4 rounded-xl bg-[#ECF2E8] text-[#3F5B3B] p-3 text-sm">{message}</p>}
-      {error && <p role="alert" className="mb-4 rounded-xl bg-red-50 text-red-700 p-3 text-sm">{error}</p>}
-
-      {showForm && !loadError && (
-        <form onSubmit={submit} className="mb-6 bg-white border border-[#F2ECE4] shadow-sm rounded-[1.2rem] p-4 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-nunito font-extrabold text-[#2D2623] text-lg">{editingId === null ? "Dodaj produkt" : "Edytuj produkt"}</h2>
-            <button type="button" aria-label="Zamknij formularz" onClick={() => setShowForm(false)} disabled={pending}
-              className="rounded-full p-2 text-[#8C837C] hover:bg-[#FDFBF7]"><X size={20} /></button>
+    <>
+      <AppLayout userInitial={userInitial}>
+        {/* Header Bar: Title left, Action Buttons right on desktop */}
+        <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4 mb-7">
+          <div>
+            <h1 className="font-nunito text-[2.1rem] md:text-[2.4rem] leading-tight font-extrabold text-[#2D2623] tracking-tight">
+              Spiżarnia
+            </h1>
+            <p className="hidden md:block text-sm text-[#8C837C] mt-1">
+              Pozycji w zapasach: {items.length}
+            </p>
           </div>
 
-          <div>
-            <label htmlFor="pantry-search" className="block font-semibold text-sm text-[#2D2623] mb-1">Składnik z książki</label>
-            <div className="relative">
-              <Search size={17} className="absolute left-3 top-3 text-[#8C837C]" />
-              <input id="pantry-search" type="search" value={draft.ingredientName}
-                onChange={(e) => setDraft((previous) => ({ ...previous, ingredientId: null, ingredientName: e.target.value }))}
-                placeholder="Zacznij wpisywać, np. szynka" autoComplete="off" disabled={pending}
-                className="w-full border border-[#EAE3DA] rounded-xl py-2.5 pl-10 pr-3 outline-none focus:border-[#C24B36] text-sm" />
+          <div className="flex gap-3 md:w-auto">
+            <button
+              type="button"
+              onClick={openScanModal}
+              className="flex-1 md:flex-none md:px-5 bg-[#C24B36] hover:bg-[#AD402D] text-white rounded-xl py-3 flex items-center justify-center gap-2 font-semibold text-sm shadow-xs active:scale-95 transition-all"
+            >
+              <ScanLine size={16} strokeWidth={2.5} /> Skanuj
+            </button>
+            <button
+              type="button"
+              onClick={() => openAddModal()}
+              className="flex-1 md:flex-none md:px-5 bg-[#F4CBB3] hover:bg-[#EEBE9F] text-[#2D2623] rounded-xl py-3 flex items-center justify-center gap-2 font-semibold text-sm shadow-xs active:scale-95 transition-all"
+            >
+              <Plus size={16} strokeWidth={2.5} /> Dodaj ręcznie
+            </button>
+          </div>
+        </div>
+
+        {items.length === 0 ? (
+          <div className="max-w-lg mx-auto bg-white border border-[#F2ECE4] rounded-[1.5rem] p-10 text-center shadow-xs my-6">
+            <p className="font-nunito font-bold text-lg text-[#2D2623] mb-1">
+              Spiżarnia jest pusta
+            </p>
+            <p className="text-xs md:text-sm text-[#8C837C]">
+              Zeskanuj kod kreskowy lub dodaj produkty ręcznie, aby ulepszyć rekomendacje przepisów.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 md:gap-4">
+            {items.map((item) => {
+              const badge = EXPIRY_BADGE[item.expiry_status];
+              return (
+                <div
+                  key={item.id}
+                  className="w-full bg-white border border-[#F2ECE4] hover:border-[#E5DFD6] rounded-[1.25rem] p-4 md:p-5 flex items-center justify-between gap-3 shadow-xs transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="font-nunito text-[1.08rem] font-bold text-[#2D2623] truncate">
+                        {item.ingredient_name}
+                      </h3>
+                      {badge && (
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${badge.className}`}
+                        >
+                          {badge.label}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-sm text-[#8C837C] font-medium mt-1">
+                      Ilość: {formatQuantity(item.amount, item.unit, measurementSystem)}
+                      {item.expires_on ? ` · Do: ${formatShortDate(item.expires_on)}` : ""}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(item)}
+                      aria-label={`Edytuj ${item.ingredient_name}`}
+                      className="p-2 text-[#8C837C] hover:text-[#2D2623] hover:bg-[#F3EBE1]/60 bg-[#FDFBF7] rounded-full active:scale-90 transition-all"
+                    >
+                      <Pencil size={17} />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingId === item.id}
+                      onClick={() => handleDelete(item.id)}
+                      aria-label={`Usuń ${item.ingredient_name}`}
+                      className="p-2 text-[#C24B36] hover:bg-red-50 bg-[#FDFBF7] rounded-full active:scale-90 transition-all disabled:opacity-50"
+                    >
+                      {deletingId === item.id ? (
+                        <Loader2 size={17} className="animate-spin" />
+                      ) : (
+                        <Trash2 size={17} />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </AppLayout>
+
+      {/* FAST BARCODE SCANNER MODAL */}
+      {modalMode === "scan" && (
+        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end md:items-center justify-center p-3 md:p-6">
+          <div className="w-full max-w-lg max-h-[88vh] overflow-y-auto bg-white rounded-[1.8rem] p-5 md:p-6 shadow-xl border border-[#F2ECE4]">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="font-nunito text-xl font-extrabold text-[#2D2623]">
+                Skanuj kod kreskowy
+              </h2>
+              <button
+                type="button"
+                onClick={resetModal}
+                aria-label="Zamknij"
+                className="p-1.5 rounded-full bg-[#FDFBF7] text-[#8C837C] hover:text-[#2D2623]"
+              >
+                <X size={18} />
+              </button>
             </div>
-            {chosen ? (
-              <p className="mt-2 text-sm text-[#3F5B3B] flex items-center gap-1"><Check size={15} /> Wybrano: {chosen.name} ({displayUnit(chosen.unit)})</p>
-            ) : (
-              <div className="mt-2 border border-[#F2ECE4] rounded-xl overflow-hidden max-h-48 overflow-y-auto">
-                {options.map((ingredient) => (
-                  <button type="button" key={ingredient.id}
-                    onClick={() => setDraft((previous) => ({ ...previous, ingredientId: ingredient.id, ingredientName: ingredient.name }))}
-                    className="w-full text-left px-3 py-2 text-sm hover:bg-[#FDF7F0] flex justify-between gap-2 border-b last:border-0 border-[#F2ECE4]">
-                    <span>{ingredient.name}</span><span className="text-[#8C837C] shrink-0">{displayUnit(ingredient.unit)}</span>
+
+            {!selectedIngredient ? (
+              <div className="space-y-4">
+                <div className="relative rounded-2xl overflow-hidden bg-[#1D1A18] aspect-[4/3] flex items-center justify-center">
+                  <video
+                    ref={videoRef}
+                    playsInline
+                    muted
+                    autoPlay
+                    className={`w-full h-full object-cover ${
+                      cameraStatus === "active" ? "opacity-100" : "opacity-0"
+                    }`}
+                  />
+
+                  {cameraStatus === "active" && (
+                    <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                      <div className="w-[78%] h-24 rounded-xl border-2 border-[#F4CBB3] shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]" />
+                    </div>
+                  )}
+
+                  {cameraStatus === "starting" && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-white/90 text-xs font-semibold">
+                      <Loader2 size={24} className="animate-spin text-[#F4CBB3]" />
+                      <span>Uruchamianie kamery...</span>
+                    </div>
+                  )}
+
+                  {cameraStatus === "error" && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-white/80 text-xs">
+                      <ScanLine size={28} className="text-[#F4CBB3]" />
+                      <span>Kamera niedostępna</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={eanInput}
+                    onChange={(e) => setEanInput(e.target.value)}
+                    placeholder="Wpisz kod EAN (8–14 cyfr)"
+                    className="flex-1 bg-[#FDFBF7] border border-[#E5DFD6] rounded-xl px-3.5 py-2.5 text-sm text-[#2D2623] focus:outline-none focus:border-[#C24B36]"
+                  />
+                  <button
+                    type="button"
+                    disabled={isLookingUp || !eanInput.trim()}
+                    onClick={() => {
+                      stopCamera();
+                      void handleLookupEan(eanInput);
+                    }}
+                    className="bg-[#C24B36] hover:bg-[#AD402D] text-white px-4 rounded-xl text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 active:scale-95 transition-all"
+                  >
+                    {isLookingUp ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <Search size={14} />
+                    )}
+                    Sprawdź
                   </button>
-                ))}
-                {options.length === 0 && <p className="px-3 py-3 text-[#8C837C] text-sm">Brak takiego składnika w bazie.</p>}
+                </div>
+
+                {scanWarning && (
+                  <div className="space-y-3">
+                    <div className="flex items-start gap-2 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-100 px-3 py-2.5 rounded-xl">
+                      <AlertCircle size={15} className="shrink-0 mt-0.5 text-amber-600" />
+                      <span>{scanWarning}</span>
+                    </div>
+
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={handleRescan}
+                        className="flex-1 bg-[#FDFBF7] border border-[#E5DFD6] text-[#2D2623] rounded-xl py-2.5 text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-transform"
+                      >
+                        <RotateCcw size={14} /> Skanuj ponownie
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openAddModal(scanWarning)}
+                        className="flex-1 bg-[#F4CBB3] text-[#2D2623] rounded-xl py-2.5 text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-transform"
+                      >
+                        <Plus size={14} /> Dodaj ręcznie
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
+            ) : (
+              <form onSubmit={handleSave} className="space-y-4">
+                {scanInfo && (
+                  <p className="text-xs font-semibold text-[#3F572E] bg-[#DCE6D0]/60 px-3 py-2.5 rounded-xl">
+                    {scanInfo}
+                  </p>
+                )}
+
+                <div className="px-3.5 py-3 rounded-xl bg-[#FDFBF7] border border-[#F2ECE4] flex items-center justify-between">
+                  <span className="font-nunito font-bold text-[#2D2623]">
+                    {selectedIngredient.name}
+                  </span>
+                  <span className="text-xs font-semibold text-[#52733B]">
+                    {getDisplayUnit(selectedIngredient.unit, measurementSystem)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-[#4A423D] mb-1.5">
+                      Ilość ({getDisplayUnit(selectedIngredient.unit, measurementSystem)})
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      autoFocus
+                      value={amountInput}
+                      onChange={(e) => setAmountInput(e.target.value)}
+                      placeholder="np. 250"
+                      className="w-full bg-[#FDFBF7] border border-[#E5DFD6] rounded-xl px-3.5 py-2.5 text-sm text-[#2D2623] focus:outline-none focus:border-[#C24B36]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold uppercase tracking-wider text-[#4A423D] mb-1.5">
+                      Data ważności
+                    </label>
+                    <input
+                      type="date"
+                      value={expiresOn}
+                      onChange={(e) => setExpiresOn(e.target.value)}
+                      className="w-full bg-[#FDFBF7] border border-[#E5DFD6] rounded-xl px-3.5 py-2.5 text-sm text-[#2D2623] focus:outline-none focus:border-[#C24B36]"
+                    />
+                  </div>
+                </div>
+
+                {formError && (
+                  <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-100 px-3 py-2 rounded-xl">
+                    {formError}
+                  </p>
+                )}
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={handleRescan}
+                    className="px-4 bg-[#FDFBF7] border border-[#E5DFD6] text-[#2D2623] rounded-xl py-3.5 text-xs font-bold active:scale-95 transition-transform"
+                  >
+                    <RotateCcw size={16} />
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSaving}
+                    className="flex-1 bg-[#C24B36] hover:bg-[#AD402D] text-white rounded-xl py-3.5 flex items-center justify-center gap-2 font-semibold text-sm shadow-xs active:scale-95 transition-all disabled:opacity-60"
+                  >
+                    {isSaving && <Loader2 size={16} className="animate-spin" />}
+                    Dodaj do spiżarni
+                  </button>
+                </div>
+              </form>
             )}
           </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label htmlFor="pantry-amount" className="block font-semibold text-sm text-[#2D2623] mb-1">Ilość {chosen ? `(${displayUnit(chosen.unit)})` : ""}</label>
-              <input id="pantry-amount" type="number" min="0.0001" step="0.0001" required disabled={pending}
-                value={draft.amount} onChange={(e) => setDraft((previous) => ({ ...previous, amount: e.target.value }))}
-                placeholder="np. 100" className="w-full border border-[#EAE3DA] rounded-xl p-2.5 outline-none focus:border-[#C24B36] text-sm" />
-            </div>
-            <div>
-              <label htmlFor="pantry-expiry" className="block font-semibold text-sm text-[#2D2623] mb-1">Data ważności</label>
-              <input id="pantry-expiry" type="date" disabled={pending}
-                value={draft.expiresOn} onChange={(e) => setDraft((previous) => ({ ...previous, expiresOn: e.target.value }))}
-                className="w-full border border-[#EAE3DA] rounded-xl p-2.5 outline-none focus:border-[#C24B36] text-sm" />
-            </div>
-          </div>
-          <p className="text-xs text-[#8C837C]">Ilości zapisujemy w g, ml lub sztukach. Data ważności jest opcjonalna.</p>
-          <button type="submit" disabled={pending || draft.ingredientId === null}
-            className="w-full bg-[#C24B36] text-white rounded-xl py-3 font-semibold text-sm disabled:opacity-50">
-            {pending ? "Zapisywanie…" : editingId === null ? "Dodaj do spiżarni" : "Zapisz zmiany"}
-          </button>
-        </form>
-      )}
-
-      {!loadError && initialData.length === 0 && (
-        <div className="bg-white border border-[#F2ECE4] rounded-[1.2rem] p-5 text-[#665B53] text-sm">
-          Spiżarnia jest pusta. Dodaj produkt ręcznie albo przenieś składniki z listy zakupów.
         </div>
       )}
 
-      <div className="space-y-3">
-        {initialData.map((item) => (
-          <div key={item.id} className="w-full bg-white border border-[#F2ECE4] rounded-[1.2rem] p-4 shadow-sm">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <h3 className="font-nunito text-[1.1rem] font-bold text-[#2D2623] break-words">{item.ingredient_name}</h3>
-                <p className="text-sm text-[#8C837C] font-medium mt-0.5">
-                  Ilość: {Number(item.amount).toLocaleString("pl-PL", { maximumFractionDigits: 4 })} {displayUnit(item.unit)}
-                </p>
-                {item.expires_on && (
-                  <p className={`flex items-center gap-1 mt-1 text-xs font-semibold ${
-                    item.expiry_status === "expired" ? "text-red-700" : item.expiry_status === "soon" ? "text-amber-700" : "text-[#7D8D69]"
-                  }`}>
-                    {(item.expiry_status === "expired" || item.expiry_status === "soon") && <AlertTriangle size={13} />}
-                    {expiryLabel(item)}
-                  </p>
-                )}
-                {item.expiry_status === "expired" && <p className="text-xs text-red-700 mt-1">Nie liczy się do dostępnych składników.</p>}
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button type="button" aria-label={`Edytuj ${item.ingredient_name}`} onClick={() => startEdit(item)} disabled={pending}
-                  className="p-2 text-[#8C837C] hover:text-[#2D2623] bg-[#FDFBF7] rounded-full disabled:opacity-50 active:scale-90 transition-transform"><Pencil size={18} /></button>
-                <button type="button" aria-label={`Usuń ${item.ingredient_name}`} onClick={() => setPendingDeleteId(item.id)} disabled={pending}
-                  className="p-2 text-[#C24B36] hover:bg-[#FEF2F2] bg-[#FDFBF7] rounded-full disabled:opacity-50 active:scale-90 transition-transform"><Trash2 size={18} /></button>
-              </div>
+      {/* MANUAL ADD / EDIT MODAL */}
+      {(modalMode === "add" || modalMode === "edit") && (
+        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end md:items-center justify-center p-3 md:p-6">
+          <div className="w-full max-w-lg max-h-[88vh] overflow-y-auto bg-white rounded-[1.8rem] p-5 md:p-6 shadow-xl border border-[#F2ECE4]">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="font-nunito text-xl font-extrabold text-[#2D2623]">
+                {modalMode === "edit" ? "Edytuj produkt" : "Dodaj do spiżarni"}
+              </h2>
+              <button
+                type="button"
+                onClick={resetModal}
+                aria-label="Zamknij"
+                className="p-1.5 rounded-full bg-[#FDFBF7] text-[#8C837C] hover:text-[#2D2623]"
+              >
+                <X size={18} />
+              </button>
             </div>
-            {pendingDeleteId === item.id && (
-              <div className="mt-3 pt-3 border-t border-[#F2ECE4] text-sm">
-                <p className="mb-2 text-[#665B53]">Usunąć tę partię z dostępnej spiżarni?</p>
-                <div className="flex gap-2">
-                  <button type="button" disabled={pending} onClick={() => remove(item.id)}
-                    className="px-4 py-2 rounded-lg bg-[#C24B36] text-white font-semibold disabled:opacity-50">Usuń</button>
-                  <button type="button" disabled={pending} onClick={() => setPendingDeleteId(null)}
-                    className="px-4 py-2 rounded-lg bg-[#F2ECE4] text-[#2D2623]">Anuluj</button>
+
+            {manualHint && (
+              <p className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-100 px-3 py-2 rounded-xl mb-4">
+                {manualHint}
+              </p>
+            )}
+
+            <form onSubmit={handleSave} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-[#4A423D] mb-1.5">
+                  Składnik z katalogu
+                </label>
+                {selectedIngredient && (
+                  <div className="mb-2 px-3 py-2 rounded-xl bg-[#DCE6D0]/50 flex items-center justify-between text-sm">
+                    <span className="font-bold text-[#2D2623]">{selectedIngredient.name}</span>
+                    <span className="text-xs font-semibold text-[#52733B]">
+                      {getDisplayUnit(selectedIngredient.unit, measurementSystem)}
+                    </span>
+                  </div>
+                )}
+                <IngredientPicker
+                  catalog={catalog}
+                  measurementSystem={measurementSystem}
+                  selectedId={selectedIngredient?.id ?? null}
+                  onSelect={(ing) => setSelectedIngredient(ing)}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-[#4A423D] mb-1.5">
+                    Ilość (
+                    {selectedIngredient
+                      ? getDisplayUnit(selectedIngredient.unit, measurementSystem)
+                      : "jedn."}
+                    )
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    value={amountInput}
+                    onChange={(e) => setAmountInput(e.target.value)}
+                    placeholder="np. 250"
+                    className="w-full bg-[#FDFBF7] border border-[#E5DFD6] rounded-xl px-3.5 py-2.5 text-sm text-[#2D2623] focus:outline-none focus:border-[#C24B36]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-[#4A423D] mb-1.5">
+                    Data ważności
+                  </label>
+                  <input
+                    type="date"
+                    value={expiresOn}
+                    onChange={(e) => setExpiresOn(e.target.value)}
+                    className="w-full bg-[#FDFBF7] border border-[#E5DFD6] rounded-xl px-3.5 py-2.5 text-sm text-[#2D2623] focus:outline-none focus:border-[#C24B36]"
+                  />
                 </div>
               </div>
-            )}
+
+              {formError && (
+                <p className="text-xs font-semibold text-red-600 bg-red-50 border border-red-100 px-3 py-2 rounded-xl">
+                  {formError}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={isSaving}
+                className="w-full bg-[#C24B36] hover:bg-[#AD402D] text-white rounded-xl py-3.5 flex items-center justify-center gap-2 font-semibold text-sm shadow-xs active:scale-95 transition-all disabled:opacity-60"
+              >
+                {isSaving && <Loader2 size={16} className="animate-spin" />}
+                {modalMode === "edit" ? "Zapisz zmiany" : "Dodaj do spiżarni"}
+              </button>
+            </form>
           </div>
-        ))}
-      </div>
-    </AppLayout>
+        </div>
+      )}
+    </>
   );
 }

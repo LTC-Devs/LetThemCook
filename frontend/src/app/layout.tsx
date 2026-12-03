@@ -17,16 +17,20 @@ const nunito = localFont({
 export const metadata: Metadata = {
   title: "Let Them Cook",
   description: "Aplikacja do planowania posiłków",
+  icons: {
+    icon: "/logo.png",
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="pl" className={`${inter.variable} ${nunito.variable}`}>
-      <body className="font-sans bg-zinc-900 text-[#2D2623] h-screen w-screen overflow-hidden flex justify-center">
-        
-        <div className="w-full max-w-md bg-[#FDFBF7] bg-[url('/bg-app.png')] bg-cover bg-right h-full relative shadow-2xl flex flex-col">          {children}
-        </div>
-        
+      <body className="font-sans bg-[#FDFBF7] text-[#2D2623] min-h-screen flex flex-col antialiased relative overflow-x-clip">
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 -z-10 pointer-events-none bg-[#FDFBF7] bg-[url('/bg-app.png')] bg-cover bg-no-repeat bg-right md:bg-top-right"
+        />
+        {children}
       </body>
     </html>
   );

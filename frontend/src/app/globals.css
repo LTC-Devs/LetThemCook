@@ -13,3 +13,16 @@
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+html,
+body {
+  overflow-x: clip;
+  max-width: 100%;
+}
+
+html {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(140, 131, 124, 0.35) transparent;
+}
