@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import AppLayout from "@/components/layout/AppLayout";
 import IngredientPicker from "@/components/ui/IngredientPicker";
+import CopyShoppingListButton from "@/components/shopping/CopyShoppingListButton";
 import {
   Plus,
   ArrowRightToLine,
@@ -179,6 +180,20 @@ export default function ShoppingClient({
     setCheckedManualIds((prev) => prev.filter((id) => id !== localId));
   };
 
+  const copyableItems = useMemo(
+    () => [
+      ...backendLines.map((line) => ({
+        name: line.ingredient_name,
+        amount: formatQuantity(line.to_buy, line.unit, measurementSystem),
+      })),
+      ...manualItems.map((item) => ({
+        name: item.ingredient_name,
+        amount: formatQuantity(item.amount_base, item.unit, measurementSystem),
+      })),
+    ],
+    [backendLines, manualItems, measurementSystem]
+  );
+
   const totalItems = backendLines.length + manualItems.length;
   const totalChecked = checkedBackendIds.length + checkedManualIds.length;
   const isEmpty = totalItems === 0;
@@ -285,6 +300,17 @@ export default function ShoppingClient({
               >
                 <Plus size={16} strokeWidth={2.5} /> Dodaj element ręcznie
               </button>
+
+              <CopyShoppingListButton
+                items={copyableItems}
+                onCopied={(count) =>
+                  showToast(`Skopiowano listę zakupów (${count} poz.).`)
+                }
+                onError={() =>
+                  showToast("Nie udało się skopiować listy zakupów.", true)
+                }
+                className="w-full py-3"
+              />
 
               <button
                 type="button"
