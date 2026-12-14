@@ -1,0 +1,109 @@
+workspace "Let Them Cook (LTC)" "C4 architecture of Let Them Cook" {
+    model {
+        user = person "End User" "Mobile / desktop browser"
+        admin = person "Administrator" "Django Admin panel"
+        off = softwareSystem "Open Food Facts" "External EAN product API" "External"
+        ocr = softwareSystem "Offline OCR Pipeline" "PaddleOCR + Qwen3-VL -> cookbook.json" "External"
+
+        ltc = softwareSystem "Let Them Cook (LTC)" "Smart kitchen assistant" {
+            proxy = container "Reverse Proxy" "TLS & routing" "Nginx"
+            frontend = container "Web Application" "UI, auth proxy, EAN scanner" "Next.js 16, React, TS" {
+                pages = component "Pages & UI" "App Router views" "Next.js, React 19"
+                scanner = component "EAN Scanner" "Camera barcode scan" "@zxing/browser"
+                actions = component "Server Actions" "Loaders & mutations" "Next.js Server"
+                apiClient = component "API & Auth Client" "Token proxy, cookies" "fetchDjango"
+            }
+            backend = container "API Server" "Modular REST monolith" "Python 3.12, Django, DRF" {
+                accounts = component "Accounts" "Auth & sessions" "Django app: accounts"
+                users = component "Profile & Prefs" "Servings, units, allergies" "Django app: users"
+                pantry = component "Pantry & Expiry" "Stock batches, 48h alerts" "Django app: pantry"
+                products = component "Products & EAN" "EAN lookup & matching" "Django app: products"
+                recipes = component "Cookbook" "Kuchnia Polska search" "Django app: recipes"
+                recommendations = component "Scoring & Plan" "0-100 score, meal plan" "Django app: recommendations"
+                shopping = component "Shopping List" "Missing items, pantry sync" "Django app: shopping"
+            }
+            db = container "Database" "Users, catalog, pantry, meals" "PostgreSQL 15" "Database"
+        }
+
+        user -> proxy "Uses" "HTTPS"
+        admin -> proxy "Administers" "HTTPS"
+        proxy -> frontend "App traffic" "HTTP"
+        proxy -> backend "Admin & static" "HTTP"
+        frontend -> backend "REST API" "HTTP/JSON"
+        ocr -> backend "Initial seed" "import_cookbook"
+        backend -> db "Reads/writes" "Django ORM"
+        backend -> off "EAN lookup" "HTTPS"
+
+        proxy -> pages "App traffic" "HTTP"
+        pages -> scanner "Scans EAN"
+        pages -> actions "Calls"
+        scanner -> actions "EAN lookup"
+        actions -> apiClient "Auth requests"
+        apiClient -> backend "REST API" "HTTP/JSON"
+
+        products -> off "EAN lookup" "HTTPS"
+        users -> recipes "Ingredients & tags"
+        pantry -> products "Product ref"
+        pantry -> recipes "Ingredients"
+        products -> recipes "Ingredient match"
+        recommendations -> pantry "Stock & expiry"
+        recommendations -> recipes "Recipes & tags"
+        recommendations -> users "Prefs & blocks"
+        shopping -> recommendations "Planned meals"
+        shopping -> recipes "Ingredients"
+        shopping -> pantry "Stock & sync"
+        shopping -> products "Products"
+    }
+
+    views {
+        container ltc "Containers" {
+            include *
+            autoLayout tb 100 50
+        }
+
+        component backend "BackendComponents" {
+            include *
+            exclude proxy frontend db pages scanner actions apiClient
+            autoLayout tb 60 40
+        }
+
+        component frontend "FrontendComponents" {
+            include *
+            exclude admin ocr off db accounts users pantry products recipes recommendations shopping
+            autoLayout lr 70 40
+        }
+
+        styles {
+            element "Element" {
+                fontSize 35
+            }
+            element "Person" {
+                shape Person
+                background #08427b
+                color #ffffff
+            }
+            element "Software System" {
+                background #1168bd
+                color #ffffff
+            }
+            element "Container" {
+                background #438dd5
+                color #ffffff
+            }
+            element "Component" {
+                background #85bbf0
+                color #000000
+            }
+            element "External" {
+                background #999999
+                color #ffffff
+            }
+            element "Database" {
+                shape Cylinder
+            }
+            relationship "Relationship" {
+                fontSize 30
+            }
+        }
+    }
+}

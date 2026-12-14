@@ -18,7 +18,7 @@ User = get_user_model()
 class ShoppingRepositoryTestCase(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(
-            username="shopper",
+            email="shopper@example.com",
             password="testpassword123",
         )
 

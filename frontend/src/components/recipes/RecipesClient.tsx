@@ -9,6 +9,7 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  RotateCcw,
   Search,
   X,
 } from "lucide-react";
@@ -22,10 +23,18 @@ const MEAL_TYPE_OPTIONS = [
   { value: "other", label: "Inne" },
 ] as const;
 
+const ALPHABET_LETTERS = [
+  "A", "B", "C", "Ć", "D", "E", "F", "G", "H", "I", "J", "K", "L", "Ł",
+  "M", "N", "O", "Ó", "P", "R", "S", "Ś", "T", "U", "W", "Z", "Ź", "Ż",
+] as const;
+
+const BLOCKED_PAGE_KEYS = new Set(["e", "E", "+", "-", ".", ","]);
+
 interface RecipesClientProps {
   user: UserSession;
   initialQuery: string;
   selectedMealType: string;
+  selectedLetter: string;
   data: RecipeListResponse;
 }
 
@@ -33,20 +42,32 @@ export default function RecipesClient({
   user,
   initialQuery,
   selectedMealType,
+  selectedLetter,
   data,
 }: RecipesClientProps) {
   const router = useRouter();
   const [query, setQuery] = useState(initialQuery);
+  const [pageInput, setPageInput] = useState(String(data.page));
   const userInitial = user?.first_name ? user.first_name.charAt(0) : "U";
 
   useEffect(() => {
     setQuery(initialQuery);
   }, [initialQuery]);
 
-  const navigate = (nextQuery: string, nextMealType: string, nextPage: number) => {
+  useEffect(() => {
+    setPageInput(String(data.page));
+  }, [data.page]);
+
+  const navigate = (
+    nextQuery: string,
+    nextMealType: string,
+    nextLetter: string,
+    nextPage: number
+  ) => {
     const params = new URLSearchParams();
     if (nextQuery.trim()) params.set("q", nextQuery.trim());
     if (nextMealType.trim()) params.set("meal_type", nextMealType.trim());
+    if (nextLetter.trim()) params.set("letter", nextLetter.trim());
     if (nextPage > 1) params.set("page", String(nextPage));
     const qs = params.toString();
     router.push(qs ? `/recipes?${qs}` : "/recipes");
@@ -54,16 +75,44 @@ export default function RecipesClient({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    navigate(query, selectedMealType, 1);
+    navigate(query, selectedMealType, selectedLetter, 1);
   };
 
   const handleSelectMealType = (value: string) => {
     const next = value && selectedMealType === value ? "" : value;
-    navigate(query, next, 1);
+    navigate(query, next, selectedLetter, 1);
+  };
+
+  const handleSelectLetter = (letter: string) => {
+    const next = letter && selectedLetter === letter ? "" : letter;
+    navigate(query, selectedMealType, next, 1);
+  };
+
+  const handlePageJump = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = parseInt(pageInput.trim(), 10);
+    if (!Number.isFinite(parsed)) {
+      setPageInput(String(data.page));
+      return;
+    }
+    const clamped = Math.max(1, Math.min(data.pages, parsed));
+    setPageInput(String(clamped));
+    if (clamped !== data.page) {
+      navigate(initialQuery, selectedMealType, selectedLetter, clamped);
+    }
   };
 
   const activeMealTypeLabel =
     MEAL_TYPE_OPTIONS.find((opt) => opt.value === selectedMealType)?.label ?? "";
+  const hasActiveFilters = Boolean(
+    initialQuery.trim() || selectedMealType || selectedLetter
+  );
+  const parsedPageInput = parseInt(pageInput.trim(), 10);
+  const canJumpToTypedPage =
+    Number.isFinite(parsedPageInput) &&
+    parsedPageInput >= 1 &&
+    parsedPageInput <= data.pages &&
+    parsedPageInput !== data.page;
 
   return (
     <AppLayout userInitial={userInitial}>
@@ -76,6 +125,7 @@ export default function RecipesClient({
           <p className="text-xs md:text-sm font-medium text-[#8C837C] mt-1">
             Znaleziono przepisów: {data.count}
             {selectedMealType ? ` · ${activeMealTypeLabel}` : ""}
+            {selectedLetter ? ` · Litera: ${selectedLetter}` : ""}
             {data.pages > 1 ? ` · Strona ${data.page} z ${data.pages}` : ""}
           </p>
         </div>
@@ -98,7 +148,7 @@ export default function RecipesClient({
                 type="button"
                 onClick={() => {
                   setQuery("");
-                  navigate("", selectedMealType, 1);
+                  navigate("", selectedMealType, selectedLetter, 1);
                 }}
                 aria-label="Wyczyść wyszukiwanie"
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-[#8C837C] hover:text-[#2D2623]"
@@ -117,7 +167,7 @@ export default function RecipesClient({
       </div>
 
       {/* Server-side meal_type filter tags */}
-      <div className="flex flex-wrap gap-2 mb-6">
+      <div className="flex flex-wrap gap-2 mb-3.5">
         {MEAL_TYPE_OPTIONS.map((option) => {
           const isSelected = selectedMealType === option.value;
           return (
@@ -137,13 +187,67 @@ export default function RecipesClient({
         })}
       </div>
 
+      {/* First-letter filter bar */}
+      <div className="mb-6 bg-white/80 border border-[#F2ECE4] rounded-2xl p-2 shadow-xs">
+        <div
+          role="group"
+          aria-label="Filtruj po pierwszej literze przepisu"
+          className="flex items-center gap-1 overflow-x-auto md:flex-wrap pb-0.5 md:pb-0"
+        >
+          <button
+            type="button"
+            aria-pressed={!selectedLetter}
+            onClick={() => handleSelectLetter("")}
+            className={`px-2.5 h-8 rounded-xl text-xs font-extrabold transition-colors shrink-0 active:scale-95 ${
+              !selectedLetter
+                ? "bg-[#2D2623] text-white shadow-xs"
+                : "text-[#6C5D53] hover:bg-[#F3EBE1]/70 hover:text-[#2D2623]"
+            }`}
+          >
+            A–Ż
+          </button>
+
+          {ALPHABET_LETTERS.map((letter) => {
+            const isSelected = selectedLetter === letter;
+            return (
+              <button
+                key={letter}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => handleSelectLetter(letter)}
+                className={`w-8 h-8 rounded-xl text-xs font-bold transition-colors shrink-0 flex items-center justify-center active:scale-95 ${
+                  isSelected
+                    ? "bg-[#C24B36] text-white shadow-xs"
+                    : "text-[#6C5D53] hover:bg-[#FDE4D8]/60 hover:text-[#C24B36]"
+                }`}
+              >
+                {letter}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {data.results.length === 0 ? (
         <div className="max-w-lg mx-auto bg-white border border-[#F2ECE4] rounded-[1.5rem] p-10 text-center shadow-xs my-6">
           <BookOpen size={34} className="mx-auto text-[#C24B36]/60 mb-3" />
           <p className="font-nunito font-bold text-[#2D2623] mb-1">Brak wyników</p>
           <p className="text-xs text-[#8C837C]">
-            Spróbuj wpisać inne słowo kluczowe lub zmienić wybraną kategorię.
+            Spróbuj wpisać inne słowo kluczowe, wybrać inną literę lub zmienić kategorię.
           </p>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                navigate("", "", "", 1);
+              }}
+              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#FCF8F3] hover:bg-[#F4CBB3]/40 border border-[#F2ECE4] text-xs font-bold text-[#C24B36] active:scale-95 transition-all"
+            >
+              <RotateCcw size={13} strokeWidth={2.4} />
+              Wyczyść filtry
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 md:gap-4">
@@ -175,25 +279,73 @@ export default function RecipesClient({
       )}
 
       {data.pages > 1 && (
-        <div className="flex items-center justify-center gap-3 mt-8 max-w-sm mx-auto">
+        <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3 mt-8 max-w-lg mx-auto">
           <button
             type="button"
             disabled={data.page <= 1}
-            onClick={() => navigate(initialQuery, selectedMealType, data.page - 1)}
-            className="flex-1 bg-white border border-[#F2ECE4] hover:border-[#E3B8A0] text-[#2D2623] rounded-xl py-3 px-4 flex items-center justify-center gap-1.5 text-sm font-semibold shadow-xs disabled:opacity-40 active:scale-95 transition-all"
+            onClick={() =>
+              navigate(initialQuery, selectedMealType, selectedLetter, data.page - 1)
+            }
+            className="bg-white border border-[#F2ECE4] hover:border-[#E3B8A0] text-[#2D2623] rounded-xl py-2.5 px-3.5 sm:px-4 flex items-center justify-center gap-1.5 text-sm font-semibold shadow-xs disabled:opacity-40 active:scale-95 transition-all"
           >
-            <ChevronLeft size={16} /> Poprzednia
+            <ChevronLeft size={16} />
+            <span className="hidden sm:inline">Poprzednia</span>
           </button>
-          <span className="text-xs font-bold text-[#8C837C] whitespace-nowrap px-1">
-            {data.page} / {data.pages}
-          </span>
+
+          <form
+            onSubmit={handlePageJump}
+            className="flex items-center gap-1.5 bg-white border border-[#F2ECE4] rounded-xl px-2.5 py-1.5 shadow-xs"
+          >
+            <label htmlFor="recipes-page-input" className="text-xs font-semibold text-[#8C837C]">
+              Strona
+            </label>
+            <input
+              id="recipes-page-input"
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={data.pages}
+              value={pageInput}
+              onKeyDown={(e) => {
+                if (BLOCKED_PAGE_KEYS.has(e.key)) {
+                  e.preventDefault();
+                }
+              }}
+              onChange={(e) => {
+                const digitsOnly = e.target.value.replace(/\D/g, "").slice(0, 5);
+                setPageInput(digitsOnly);
+              }}
+              onBlur={() => {
+                if (!pageInput.trim()) {
+                  setPageInput(String(data.page));
+                }
+              }}
+              aria-label="Numer strony"
+              className="w-14 bg-[#FDFBF7] border border-[#E5DFD6] rounded-lg px-2 py-1 text-center text-sm font-bold text-[#2D2623] tabular-nums focus:outline-none focus:border-[#C24B36]"
+            />
+            <span className="text-xs font-bold text-[#8C837C] tabular-nums whitespace-nowrap">
+              z {data.pages}
+            </span>
+            {canJumpToTypedPage && (
+              <button
+                type="submit"
+                className="ml-0.5 bg-[#C24B36] hover:bg-[#AD402D] text-white text-xs font-bold px-2.5 py-1 rounded-lg active:scale-95 transition-all"
+              >
+                Idź
+              </button>
+            )}
+          </form>
+
           <button
             type="button"
             disabled={data.page >= data.pages}
-            onClick={() => navigate(initialQuery, selectedMealType, data.page + 1)}
-            className="flex-1 bg-white border border-[#F2ECE4] hover:border-[#E3B8A0] text-[#2D2623] rounded-xl py-3 px-4 flex items-center justify-center gap-1.5 text-sm font-semibold shadow-xs disabled:opacity-40 active:scale-95 transition-all"
+            onClick={() =>
+              navigate(initialQuery, selectedMealType, selectedLetter, data.page + 1)
+            }
+            className="bg-white border border-[#F2ECE4] hover:border-[#E3B8A0] text-[#2D2623] rounded-xl py-2.5 px-3.5 sm:px-4 flex items-center justify-center gap-1.5 text-sm font-semibold shadow-xs disabled:opacity-40 active:scale-95 transition-all"
           >
-            Następna <ChevronRight size={16} />
+            <span className="hidden sm:inline">Następna</span>
+            <ChevronRight size={16} />
           </button>
         </div>
       )}

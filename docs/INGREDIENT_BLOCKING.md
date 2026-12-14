@@ -1,51 +1,16 @@
-# Blokowanie składników w rekomendacjach
+# Ingredient Blocking & Dietary Preferences
 
-## Zasady
+Users can exclude specific ingredients and dietary/allergy tags from their dinner recommendations in `/profile`.
 
-W profilu zalogowanego użytkownika zapisuje **ID składników** z tabeli
-`recipes_ingredient`, a nie tekstowe słowa kluczowe. Użytkownik może wprowadzić
-nazwy po przecinkach, ale frontend wymaga dopasowania każdej nazwy do katalogu.
+## How It Works
 
-## Endpoint
+- **Blocked ingredients (`GET/PUT /api/profile/`)**: Stores canonical ingredient IDs (`blocked_ingredient_ids`) alongside `household_size` and `measurement_system` (`metric` / `imperial`).
+- **Dietary & allergy tags (`GET /api/profile/features/`, `GET/POST /api/profile/feature-prefs/`, `DELETE /api/profile/feature-prefs/<id>/`)**: Users can assign preference levels to ingredient features (e.g. `meat`, `milk`, `gluten`):
+  - `allergy` and `avoid` — **strictly exclude** any recipe containing a matching ingredient before scoring (including optional, alternative, or unquantified items).
+  - `dislike` and `prefer` — **adjust the score** by `-5` or `+5` points per unique matched tag without hiding the recipe.
 
-- `GET /api/profile/` — wielkość gospodarstwa, system miar i lista blokowanych składników.
-- `PUT /api/profile/` — nadpisanie ustawień, np.:
+## Scope & Limitations
 
-```json
-{
-  "household_size": 2,
-  "measurement_system": "metric",
-  "blocked_ingredient_ids": [5, 12]
-}
-```
-
-## Ranking
-
-`GET /api/recommendations/` odrzuca przed punktowaniem wszystkie przepisy,
-które w tabeli `recipes_recipeitem` zawierają dowolny zablokowany składnik.
-
-## Instalacja i testy
-
-```bash
-docker compose up --build -d
-docker compose exec backend python manage.py test recommendations.test_scoring recommendations.test_api users.test_profile users.test_feature_prefs
-```
-
-## Wykluczanie etykiet składników (istniejący frontend)
-
-Profil pozwala dodatkowo wybrać etykiety, np. `meat`, `milk`, `gluten`.
-Dane zapisuje istniejące `POST /api/profile/feature-prefs/` (i usuwa `DELETE`).
-
-- `allergy` oraz `avoid`: przepis z **jakimkolwiek** składnikiem opisanym tym
-  tagiem jest odrzucany z rekomendacji jeszcze przed liczeniem score, także
-  dla składników opcjonalnych, alternatywnych i bez podanej ilości.
-- `dislike` / `prefer`: nie blokują przepisu; korygują jego score o -5 / +5
-  za każdy dopasowany, unikalny tag.
-- Blokada pojedynczego składnika nadal działa niezależnie od tagów.
-- Filtrowanie dotyczy rekomendacji na obiady (`meal_type=dinner`), nie listy
-  przepisów. Zmiana preferencji wpływa na **nowe** rekomendacje, a nie usuwa
-  wcześniej zapisanych posiłków.
-
-Tagowanie w `IngredientFeatureLink` pochodzi z aktualnych danych książki.
-Składniki bez przypisanej etykiety nie zostaną przez nią rozpoznane; nie należy
-traktować tego jako medycznego sprawdzenia bezpieczeństwa alergicznego.
+- Filtering applies to dinner recommendations (`GET /api/recommendations/`), not to general cookbook browsing (`/api/recipes/`).
+- Updating preferences affects future recommendations only and does not remove already saved planned meals.
+- Feature tags come from the imported cookbook data; untagged ingredients are not matched automatically, so this should not be treated as a medical allergy safety check.

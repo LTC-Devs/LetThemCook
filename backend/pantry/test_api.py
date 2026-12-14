@@ -3,8 +3,9 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import Client, TestCase
 from django.utils import timezone
+from rest_framework.authtoken.models import Token
 
 from products.models import Product
 from recipes.models import BaseUnit, Ingredient, Recipe, RecipeItem
@@ -12,14 +13,20 @@ from recommendations.models import PlannedMeal
 from .models import PantryItem
 
 
-@override_settings(LTC_DEMO_MODE=True)
-class PantryDemoApiTests(TestCase):
+class PantryApiTests(TestCase):
     @classmethod
     def setUpTestData(cls):
+        cls.user = get_user_model().objects.create_user(
+            email='pantry@example.com', password='testpassword123',
+        )
+        cls.token = Token.objects.create(user=cls.user)
         cls.ham = Ingredient.objects.create(canonical_name='szynka', base_unit=BaseUnit.GRAM)
         cls.eggs = Ingredient.objects.create(canonical_name='jajko', base_unit=BaseUnit.PIECE)
         cls.recipe = Recipe.objects.create(name='Kanapka demo', base_servings=1)
         RecipeItem.objects.create(recipe=cls.recipe, ingredient=cls.ham, amount=100)
+
+    def setUp(self):
+        self.client = Client(headers={'Authorization': f'Token {self.token.key}'})
 
     def add_item(self, ingredient_id=None, amount='100', expires_on=None):
         return self.client.post('/api/pantry/', {
@@ -63,8 +70,9 @@ class PantryDemoApiTests(TestCase):
         self.assertIsNotNone(entry.finished_at)
 
     def test_multiple_batches_and_expired_stock_are_not_available(self):
-        PlannedMeal.objects.create(user=get_user_model().objects.create(username='ltc-demo'),
-                                   recipe=self.recipe, servings=1, planned_for=timezone.localdate())
+        PlannedMeal.objects.create(user=self.user,
+                                   recipe=self.recipe, servings=1, planned_for=timezone.localdate(),
+                                   status=PlannedMeal.Status.PLANNED)
         yesterday = (timezone.localdate() - timedelta(days=2)).isoformat()
         tomorrow = (timezone.localdate() + timedelta(days=1)).isoformat()
         first = self.add_item(amount='40', expires_on=yesterday)
@@ -98,7 +106,7 @@ class PantryDemoApiTests(TestCase):
         self.assertEqual(self.client.delete('/api/pantry/99999/').status_code, 404)
 
     def test_cannot_edit_other_users_stock(self):
-        someone_else = get_user_model().objects.create(username='someone-else')
+        someone_else = get_user_model().objects.create_user(email='someone-else@example.com', password='testpassword123')
         product = Product.objects.create(ingredient=self.ham, full_name='Szynka', normalised_amount=1.0)
         other_item = PantryItem.objects.create(user=someone_else, product=product, amount=5)
         self.assertEqual(self.client.get('/api/pantry/').json(), [])
@@ -106,10 +114,9 @@ class PantryDemoApiTests(TestCase):
         self.assertEqual(PantryItem.objects.get(pk=other_item.pk).status, PantryItem.Status.AVAILABLE)
 
 
-@override_settings(LTC_DEMO_MODE=False)
-class PantryDemoDisabledTests(TestCase):
-    def test_access_requires_explicit_demo_mode(self):
-        self.assertEqual(self.client.get('/api/pantry/').status_code, 403)
-        self.assertEqual(self.client.get('/api/pantry/ingredients/').status_code, 403)
-        self.assertEqual(self.client.post('/api/pantry/', {'ingredient_id': 1, 'amount': '10'}).status_code, 403)
-        self.assertEqual(self.client.delete('/api/pantry/1/').status_code, 403)
+class PantryAuthTests(TestCase):
+    def test_unauthenticated_returns_401(self):
+        self.assertEqual(self.client.get('/api/pantry/').status_code, 401)
+        self.assertEqual(self.client.get('/api/pantry/ingredients/').status_code, 401)
+        self.assertEqual(self.client.post('/api/pantry/', {'ingredient_id': 1, 'amount': '10'}).status_code, 401)
+        self.assertEqual(self.client.delete('/api/pantry/1/').status_code, 401)

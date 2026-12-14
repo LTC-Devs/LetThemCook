@@ -1,5 +1,6 @@
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import Client, TestCase
+from rest_framework.authtoken.models import Token
 
 from .models import BaseUnit, Ingredient, Recipe, RecipeItem
 
@@ -12,8 +13,12 @@ class RecipeApiTests(TestCase):
             name="Zupa testowa", steps=["Wymieszać składniki."],
         )
         RecipeItem.objects.create(recipe=cls.public, ingredient=water, amount=250, quantity_note="1 szklanka")
-        user = get_user_model().objects.create_user(username="private_cook", password="password")
-        cls.private = Recipe.objects.create(name="Mój prywatny przepis", owner=user)
+        cls.user = get_user_model().objects.create_user(email="private_cook@example.com", password="password")
+        cls.token = Token.objects.create(user=cls.user)
+        cls.private = Recipe.objects.create(name="Mój prywatny przepis", owner=cls.user)
+
+    def setUp(self):
+        self.client = Client(headers={"Authorization": f"Token {self.token.key}"})
 
     def test_public_recipe_list(self):
         response = self.client.get("/api/recipes/")

@@ -1,15 +1,20 @@
 from decimal import Decimal
 
-from django.test import TestCase, override_settings
+from django.contrib.auth import get_user_model
+from django.test import Client, TestCase
+from rest_framework.authtoken.models import Token
 
 from pantry.models import PantryItem
 from recipes.models import BaseUnit, Ingredient, Recipe, RecipeItem
 
 
-@override_settings(LTC_DEMO_MODE=True)
-class ShoppingDemoApiTests(TestCase):
+class ShoppingApiTests(TestCase):
     @classmethod
     def setUpTestData(cls):
+        cls.user = get_user_model().objects.create_user(
+            email='shopper-api@example.com', password='testpassword123',
+        )
+        cls.token = Token.objects.create(user=cls.user)
         cls.ingredient = Ingredient.objects.create(
             canonical_name='Mąka testowa', base_unit=BaseUnit.GRAM,
         )
@@ -17,6 +22,9 @@ class ShoppingDemoApiTests(TestCase):
         RecipeItem.objects.create(
             recipe=cls.recipe, ingredient=cls.ingredient, amount=Decimal('250'),
         )
+
+    def setUp(self):
+        self.client = Client(headers={'Authorization': f'Token {self.token.key}'})
 
     def test_plan_and_purchase_without_login(self):
         self.assertEqual(self.client.get('/api/shopping/').json(), [])
@@ -45,7 +53,6 @@ class ShoppingDemoApiTests(TestCase):
         self.assertEqual(response.status_code, 400)
 
 
-@override_settings(LTC_DEMO_MODE=False)
-class ShoppingDemoDisabledTests(TestCase):
-    def test_demo_is_disabled_by_default(self):
-        self.assertEqual(self.client.get('/api/shopping/').status_code, 403)
+class ShoppingAuthTests(TestCase):
+    def test_unauthenticated_returns_401(self):
+        self.assertEqual(self.client.get('/api/shopping/').status_code, 401)

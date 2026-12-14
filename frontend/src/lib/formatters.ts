@@ -91,13 +91,20 @@ export function getIngredientWord(count?: number): string {
 }
 
 function roundClean(value: number): number {
-  if (value >= 100) return Math.round(value);
-  if (value >= 10) return Math.round(value * 10) / 10;
+  const abs = Math.abs(value);
+  if (abs >= 100) return Math.round(value);
+  if (abs >= 10) return Math.round(value * 10) / 10;
   return Math.round(value * 100) / 100;
 }
 
 export function formatNumber(value: number): string {
-  return String(roundClean(value)).replace(".", ",");
+  if (!Number.isFinite(value)) return "0";
+  const rounded = roundClean(value);
+  const normalized = Object.is(rounded, -0) ? 0 : rounded;
+  return normalized.toLocaleString("pl-PL", {
+    useGrouping: false,
+    maximumFractionDigits: 2,
+  });
 }
 
 export function getDisplayUnit(unit: BaseUnit, system: MeasurementSystem): string {
@@ -108,11 +115,18 @@ export function getDisplayUnit(unit: BaseUnit, system: MeasurementSystem): strin
   return unit;
 }
 
+export function getMaxManualAmount(unit: BaseUnit, system: MeasurementSystem): number {
+  if (unit === "pcs") return 1000;
+  if (system === "imperial") return 3500;
+  return 100000;
+}
+
 export function convertFromBaseUnit(
   amount: number,
   unit: BaseUnit,
   system: MeasurementSystem
 ): number {
+  if (!Number.isFinite(amount)) return 0;
   if (system === "metric" || unit === "pcs") return amount;
   if (unit === "g") return amount / GRAMS_PER_OZ;
   if (unit === "ml") return amount / ML_PER_FL_OZ;
@@ -124,6 +138,7 @@ export function convertToBaseUnit(
   unit: BaseUnit,
   system: MeasurementSystem
 ): number {
+  if (!Number.isFinite(displayAmount)) return 0;
   let base = displayAmount;
   if (system === "imperial" && unit !== "pcs") {
     base = unit === "g" ? displayAmount * GRAMS_PER_OZ : displayAmount * ML_PER_FL_OZ;
@@ -140,7 +155,7 @@ export function formatQuantity(
 ): string {
   if (rawAmount === null || rawAmount === undefined || rawAmount === "") return "";
   const numeric = Number(rawAmount);
-  if (isNaN(numeric)) return "";
+  if (!Number.isFinite(numeric)) return "";
   const scaled = numeric * scaleFactor;
   const converted = convertFromBaseUnit(scaled, unit, system);
   return `${formatNumber(converted)} ${getDisplayUnit(unit, system)}`;

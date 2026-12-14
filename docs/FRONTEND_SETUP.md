@@ -1,33 +1,31 @@
-# Frontend — architecture and next steps
+# Frontend Overview
 
-The Next.js + React + TypeScript + Tailwind scaffold is located at [`../frontend/`](../frontend/).
-It is independent of Django and PostgreSQL and communicates with them **only via the Django API**.
-There is no direct browser-to-PostgreSQL connection.
+The web client lives in [frontend/](../frontend/) and is built with **Next.js 16**, **React 19**, **TypeScript**, and **Tailwind CSS**. It communicates exclusively with the Django REST API via server-side requests (`src/lib/django.ts`).
 
-## Development
+## Pages
 
-In two terminals (from repository root):
+- `/` — Home dashboard with recommended dinner recipes and upcoming planned meals
+- `/recipes` & `/recipes/[id]` — Cookbook search, filtering, and recipe details
+- `/pantry` — Pantry stock management, expiry status, and barcode (EAN) scanner
+- `/shopping` — Computed shopping list from planned meals with one-click purchase to pantry
+- `/profile` — Household size, measurement units, blocked ingredients, and dietary/allergy tags
+- `/login` & `/register` — Email-based authentication
 
-```bash
-# Terminal A (backend):
-docker compose -f database/compose.yml up -d
-cd backend && uv run python manage.py runserver
+## Running Locally
 
-# Terminal B (frontend):
-cd frontend && npm ci && npm run dev
+Full stack with Docker:
+
+```sh
+cp template.env .env
+docker compose up --build -d
 ```
 
-App URLs: frontend http://localhost:3000; Django http://127.0.0.1:8000.
+Or run the frontend dev server directly against a running backend:
 
-## Current scope
+```sh
+cd frontend
+npm ci
+npm run dev
+```
 
-This commit only prepares routes, components and project tooling. Views contain example
-text but do **not** call the backend. Authentication, REST endpoints, CORS/proxy strategy,
-real recipes and functional UI will be implemented in separate changes.
-
-## Suggested next work
-
-1. Agree on Django REST endpoint contracts and serializers (`recipes`, `pantry`, etc.).
-2. Choose session/authentication + local development CORS/proxy approach.
-3. Implement recipe list + detail against real API responses.
-4. Add pantry, recommendations, shopping, user settings.
+App URL: `http://localhost:3000` (Django backend: `http://127.0.0.1:8000`).

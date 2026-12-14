@@ -1,43 +1,33 @@
-# Ranking przepisów (0–100 punktów)
+# Recipe Recommendation Score (0–100)
 
-Endpoint: `GET /api/recommendations/?count=3` (zalogowany użytkownik, autoryzacja tokenem).
-Dane: publiczne przepisy z książki, `RecipeItem` (ilości) i aktywne partie `PantryItem`.
-Wynik przeliczany jest przy każdym żądaniu; zmiana spiżarni zmienia ranking.
+`GET /api/recommendations/` ranks public **dinner** recipes (`meal_type=dinner`) live from your current pantry stock. It is a deterministic, explainable heuristic (no ML) that updates immediately as your pantry changes.
 
-## Wzór
+## Scoring Breakdown
 
-Dla każdego obowiązkowego składnika `i` o **znanej ilości** `q_i`:
+For every required ingredient `i` with a known quantity `q_i` (using the upper bound if a range is given):
 
-- `s_i` — suma nieprzeterminowanych(!) zapasów tego składnika w jego jednostce bazowej;
-- `u_i` — część tych zapasów z terminem ważności w ciągu kolejnych 48 godzin;
-- `n` — liczba ocenianych składników.
+- `s_i` — total non-expired, `available` pantry stock for that ingredient (in its base unit: `g`, `ml`, or `pcs`)
+- `u_i` — portion of `s_i` expiring within the next 48 hours
+- `n` — number of scored ingredients in the recipe
 
-Punktacja:
+Points are awarded across three components:
 
-1. **Dostępność (0–60):** `60 * sum(min(s_i/q_i, 1)) / n`
-2. **Kompletne składniki (0–25):** `25 * liczba(s_i >= q_i) / n`
-3. **Szybkie zużycie (0–15):** `15 * sum(min(s_i, u_i, q_i)/q_i) / n`
+1. **Availability (0–60)**: `60 * sum(min(s_i / q_i, 1)) / n` — how much of the required ingredients you already have.
+2. **Complete ingredients (0–25)**: `25 * count(s_i >= q_i) / n` — bonus for having the full required amount of an ingredient.
+3. **Expiring soon (0–15)**: `15 * sum(min(s_i, u_i, q_i) / q_i) / n` — priority for using stock expiring within 48 hours.
 
-`base_score = zaokrąglenie(sumy, 1 miejsce)`.
-Jeżeli użytkownik wybrał etykiety składników w profilu, dla każdego **unikalnego**
-dopasowanego tagu z ustawieniem `prefer` doliczamy 5 punktów, a dla `dislike`
-odejmujemy 5 punktów. Wynik końcowy jest ograniczony do przedziału 0–100.
-`score_breakdown.preferences` pokazuje faktycznie zastosowaną korektę.
-Sortowanie malejąco wg `score`.
-Przy remisie najpierw mniej braków, potem mniejsze ID przepisu.
+If the user has `prefer` or `dislike` ingredient tags, each unique matched tag adds `+5` or `-5` points, and the final score is clamped to `0–100`. Recipes are sorted by highest score, then fewest missing ingredients, then lowest recipe ID.
 
-**Przykład (23 listopada):** przepis wymaga 500 g bakłażanów.
-- Nie mam bakłażanów: `0/100`.
-- Mam 250 g: `30/100` (połowa wymaganej ilości, ale składnik nadal niekompletny).
-- Mam 500 g, świeże: `85/100`.
-- Mam 500 g z ważnością w ciągu 48 godzin: `100/100`.
+### Example
 
-## Zasady dodatkowe
+A recipe needs `500 g` of eggplant:
+- `0 g` in pantry → `0/100`
+- `250 g` in pantry → `30/100` (50% coverage, ingredient still incomplete)
+- `500 g` fresh → `85/100`
+- `500 g` expiring within 48h → `100/100`
 
-- Jednostki pochodzą z katalogu składników: `g`, `ml`, `pcs`. Nie mieszamy gramów z mililitrami.
-- Partie po terminie ważności lub wycofane ze spiżarni nie są liczone.
-- Składniki opcjonalne są pomijane. Dla grupy zamienników wybieramy najlepiej dostępny wariant, nie wymagamy wszystkich.
-- Składniki o nieznanych ilościach (`do smaku`) **nie są oceniane ilościowo**. W API widać liczbę takich pozycji; to ograniczenie danych z OCR.
-- Przepis bez ani jednej mierzalnej, obowiązkowej ilości nie bierze udziału w rankingu. (sadge)
-- To heurystyka punktowa, nie model uczenia maszynowego
-- W stanie pustej spiżarni podstawowy wynik wynosi 0 punktów; tag `prefer` może podwyższyć wynik końcowy.
+## Additional Rules
+
+- Expired or consumed/discarded pantry batches are ignored.
+- Optional ingredients are skipped; for alternative groups, only the best-covered option is counted.
+- Unquantified ingredients (e.g. "to taste") are not scored quantitatively; recipes with no measurable required ingredients are excluded from ranking.

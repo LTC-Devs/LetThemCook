@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import AppLayout from "@/components/layout/AppLayout";
@@ -17,6 +17,7 @@ import {
   CalendarPlus,
   CalendarCheck2,
   Users,
+  Repeat2,
 } from "lucide-react";
 import {
   createPlannedMeal,
@@ -35,12 +36,14 @@ import { getMealRating, saveMealRating } from "@/lib/local-state";
 import type {
   PlannedMeal,
   RecipeDetailWithStock,
+  RecipeItemWithStock,
   UserProfile,
   UserSession,
 } from "@/lib/types";
 import { motion, AnimatePresence } from "framer-motion";
 
 const TOAST_DURATION_MS = 4000;
+const TOOLTIP_DELAY_MS = 400;
 
 // In-memory history per meal_id so consecutive ZMIEŃ clicks skip previously rejected recipes
 const reshuffleHistoryByMeal = new Map<number, number[]>();
@@ -50,6 +53,142 @@ interface ToastState {
   message: string;
   isError?: boolean;
   expiresAt: number;
+}
+
+type IngredientEntry =
+  | { type: "single"; item: RecipeItemWithStock }
+  | { type: "alternatives"; groupKey: string; items: RecipeItemWithStock[] };
+
+function groupRecipeItems(items: RecipeItemWithStock[]): IngredientEntry[] {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const key = item.alternative_group.trim().toLowerCase();
+    if (key) {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+
+  const emittedGroups = new Set<string>();
+  const entries: IngredientEntry[] = [];
+
+  for (const item of items) {
+    const key = item.alternative_group.trim().toLowerCase();
+    if (key && (counts.get(key) ?? 0) >= 2) {
+      if (emittedGroups.has(key)) continue;
+      emittedGroups.add(key);
+      entries.push({
+        type: "alternatives",
+        groupKey: key,
+        items: items.filter(
+          (candidate) => candidate.alternative_group.trim().toLowerCase() === key
+        ),
+      });
+    } else {
+      entries.push({ type: "single", item });
+    }
+  }
+
+  return entries;
+}
+
+function StockStatusIcon({ item }: { item: RecipeItemWithStock }) {
+  const [showTooltip, setShowTooltip] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const isMissing = item.stock_status === "missing" && !item.is_optional;
+  const isAvailable = item.stock_status === "available";
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  if (!isMissing && !isAvailable) {
+    return (
+      <span className="w-4 h-4 shrink-0 flex items-center justify-center text-[#8C837C] text-xs mt-0.5">
+        •
+      </span>
+    );
+  }
+
+  const startHoverTimer = () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      setShowTooltip(true);
+    }, TOOLTIP_DELAY_MS);
+  };
+
+  const cancelHoverTimer = () => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setShowTooltip(false);
+  };
+
+  return (
+    <span
+      className="relative inline-flex items-center justify-center shrink-0 mt-0.5"
+      onMouseEnter={startHoverTimer}
+      onMouseLeave={cancelHoverTimer}
+    >
+      <button
+        type="button"
+        onFocus={startHoverTimer}
+        onBlur={cancelHoverTimer}
+        onClick={() => setShowTooltip((prev) => !prev)}
+        aria-label={
+          isMissing
+            ? "Brakuje w spiżarni — najedź, aby zobaczyć legendę symboli"
+            : "Produkt w spiżarni — najedź, aby zobaczyć legendę symboli"
+        }
+        className="inline-flex items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C24B36]/40 cursor-help"
+      >
+        {isMissing ? (
+          <AlertCircle size={16} className="text-amber-600" strokeWidth={2.5} />
+        ) : (
+          <Check size={16} className="text-[#8CA86E]" strokeWidth={3} />
+        )}
+      </button>
+
+      <AnimatePresence>
+        {showTooltip && (
+          <motion.div
+            role="tooltip"
+            initial={{ opacity: 0, y: 4, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 4, scale: 0.96 }}
+            transition={{ duration: 0.14 }}
+            className="pointer-events-none absolute bottom-full left-0 mb-2.5 w-60 rounded-xl bg-[#2D2623] text-white p-3 shadow-xl z-30 text-left"
+          >
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#F4CBB3] mb-2">
+              {isMissing ? "Brakuje w spiżarni" : "Masz w spiżarni"}
+            </p>
+            <div className="space-y-1.5 text-[11px] leading-snug text-white/90">
+              <div className="flex items-start gap-2">
+                <Check
+                  size={13}
+                  className="text-[#A9C988] shrink-0 mt-0.5"
+                  strokeWidth={3}
+                />
+                <span>Produkt jest w spiżarni w potrzebnej ilości</span>
+              </div>
+              <div className="flex items-start gap-2">
+                <AlertCircle
+                  size={13}
+                  className="text-amber-400 shrink-0 mt-0.5"
+                  strokeWidth={2.5}
+                />
+                <span>Brakuje produktu w spiżarni lub jest go za mało</span>
+              </div>
+            </div>
+            <span className="absolute -bottom-1 left-1.5 w-2.5 h-2.5 rotate-45 bg-[#2D2623]" />
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </span>
+  );
 }
 
 interface RecipeClientProps {
@@ -93,6 +232,11 @@ export default function RecipeClient({
   );
   const hasMissingIngredients = recipe.items.some(
     (item) => item.stock_status === "missing" && !item.is_optional
+  );
+
+  const groupedIngredients = useMemo(
+    () => groupRecipeItems(recipe.items),
+    [recipe.items]
   );
 
   // Reset feedback screen & toast only on actual route navigation
@@ -267,6 +411,50 @@ export default function RecipeClient({
     if (!plannedMeal || !isCooked || isLiked !== null) return;
     saveMealRating(plannedMeal.id, liked);
     setIsLiked(liked);
+  };
+
+  const renderIngredientRow = (ing: RecipeItemWithStock, showAltLabel: boolean) => {
+    const subParts = [
+      ing.group,
+      showAltLabel && ing.alternative_group && `zamiennik: ${ing.alternative_group}`,
+    ].filter(Boolean);
+
+    return (
+      <div className="flex justify-between items-start gap-3">
+        <div className="flex items-start gap-2.5 min-w-0">
+          <StockStatusIcon item={ing} />
+          <div className="min-w-0">
+            <span
+              className={`font-bold text-sm block ${
+                ing.stock_status === "missing" && !ing.is_optional
+                  ? "text-amber-800"
+                  : "text-[#4A423D]"
+              }`}
+            >
+              {ing.ingredient}
+              {ing.is_optional && (
+                <span className="font-normal text-xs text-[#8C837C]"> (opcjonalnie)</span>
+              )}
+            </span>
+            {subParts.length > 0 && (
+              <span className="text-[11px] text-[#8C837C] block">
+                {subParts.join(" · ")}
+              </span>
+            )}
+          </div>
+        </div>
+        <span className="text-[#8C837C] text-sm font-medium shrink-0 text-right">
+          {formatQuantityRange(
+            ing.amount,
+            ing.amount_max,
+            ing.unit,
+            profile.measurement_system,
+            scaleFactor,
+            ing.quantity_note
+          )}
+        </span>
+      </div>
+    );
   };
 
   const actionControls = (
@@ -517,76 +705,66 @@ export default function RecipeClient({
                     <h3 className="text-[#C24B36] text-xs font-bold tracking-widest uppercase mb-4">
                       Składniki
                     </h3>
-                    {recipe.items.length === 0 ? (
+                    {groupedIngredients.length === 0 ? (
                       <p className="text-sm text-[#8C837C]">
                         Brak listy składników dla tego przepisu.
                       </p>
                     ) : (
                       <ul className="space-y-3">
-                        {recipe.items.map((ing) => (
-                          <li
-                            key={ing.id}
-                            className="flex justify-between items-start gap-3 border-b border-[#F9F6F0] pb-2.5 last:border-0 last:pb-0"
-                          >
-                            <div className="flex items-start gap-2.5 min-w-0">
-                              {ing.stock_status === "missing" && !ing.is_optional ? (
-                                <AlertCircle
-                                  size={16}
-                                  className="text-amber-600 shrink-0 mt-0.5"
-                                  strokeWidth={2.5}
-                                />
-                              ) : ing.stock_status === "available" ? (
-                                <Check
-                                  size={16}
-                                  className="text-[#8CA86E] shrink-0 mt-0.5"
-                                  strokeWidth={3}
-                                />
-                              ) : (
-                                <span className="w-4 h-4 shrink-0 flex items-center justify-center text-[#8C837C] text-xs">
-                                  •
-                                </span>
-                              )}
-                              <div className="min-w-0">
-                                <span
-                                  className={`font-bold text-sm block ${
-                                    ing.stock_status === "missing" && !ing.is_optional
-                                      ? "text-amber-800"
-                                      : "text-[#4A423D]"
-                                  }`}
-                                >
-                                  {ing.ingredient}
-                                  {ing.is_optional && (
-                                    <span className="font-normal text-xs text-[#8C837C]">
-                                      {" "}
-                                      (opcjonalnie)
+                        {groupedIngredients.map((entry) => {
+                          if (entry.type === "single") {
+                            return (
+                              <li
+                                key={entry.item.id}
+                                className="border-b border-[#F9F6F0] pb-2.5 last:border-0 last:pb-0"
+                              >
+                                {renderIngredientRow(entry.item, true)}
+                              </li>
+                            );
+                          }
+
+                          const hasAnyInStock = entry.items.some(
+                            (opt) => opt.stock_status === "available"
+                          );
+
+                          return (
+                            <li
+                              key={`alt-${entry.groupKey}`}
+                              className="border-b border-[#F9F6F0] pb-3 last:border-0 last:pb-0"
+                            >
+                              <div className="rounded-2xl bg-[#FDFBF7] border border-[#EFE6DC] p-3.5">
+                                <div className="flex items-center justify-between gap-2 mb-2.5">
+                                  <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-[#A65B3E]">
+                                    <Repeat2 size={12} strokeWidth={2.5} />
+                                    Zamienniki (wybierz jeden)
+                                  </span>
+                                  {hasAnyInStock && (
+                                    <span className="text-[10px] font-bold text-[#3F572E] bg-[#DCE6D0] px-2 py-0.5 rounded-full">
+                                      Masz zamiennik
                                     </span>
                                   )}
-                                </span>
-                                {(ing.group || ing.alternative_group) && (
-                                  <span className="text-[11px] text-[#8C837C] block">
-                                    {[
-                                      ing.group,
-                                      ing.alternative_group &&
-                                        `zamiennik: ${ing.alternative_group}`,
-                                    ]
-                                      .filter(Boolean)
-                                      .join(" · ")}
-                                  </span>
-                                )}
+                                </div>
+
+                                <div>
+                                  {entry.items.map((opt, idx) => (
+                                    <div key={opt.id}>
+                                      {idx > 0 && (
+                                        <div className="flex items-center gap-2 my-2">
+                                          <div className="h-px flex-1 bg-[#EAE0D5]" />
+                                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#A65B3E] bg-[#FDE4D8]/80 px-2 py-0.5 rounded-full">
+                                            lub
+                                          </span>
+                                          <div className="h-px flex-1 bg-[#EAE0D5]" />
+                                        </div>
+                                      )}
+                                      {renderIngredientRow(opt, false)}
+                                    </div>
+                                  ))}
+                                </div>
                               </div>
-                            </div>
-                            <span className="text-[#8C837C] text-sm font-medium shrink-0 text-right">
-                              {formatQuantityRange(
-                                ing.amount,
-                                ing.amount_max,
-                                ing.unit,
-                                profile.measurement_system,
-                                scaleFactor,
-                                ing.quantity_note
-                              )}
-                            </span>
-                          </li>
-                        ))}
+                            </li>
+                          );
+                        })}
                       </ul>
                     )}
                   </div>

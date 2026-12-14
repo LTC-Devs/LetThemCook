@@ -1,52 +1,20 @@
-# LTC — Django ↔ Next.js (pierwsza integracja)
+# Django ↔ Next.js Integration
 
-Ta zmiana dodaje publiczne, **tylko do odczytu** API przepisów oraz widok listy i szczegółów w Next.js.
+Next.js connects to the Django REST API on the **server side** via `fetchDjango` ([frontend/src/lib/django.ts](../frontend/src/lib/django.ts)) using token authentication (`Authorization: Token ...` stored in cookies), so no browser CORS configuration is needed.
 
-## Endpoints
+## Configuration
 
-- `GET /api/recipes/` — publiczne przepisy (paginacja po 20), `?q=szukany+tytul&page=2`
-- `GET /api/recipes/<id>/` — szczegóły publicznego przepisu
-- `GET /api/products/lookup/?ean=...` — dotychczasowy endpoint, bez zmian
+- `DJANGO_API_URL` (or `NEXT_PUBLIC_API_URL`) — base URL of the Django server (defaults to `http://backend:8000` inside Docker; set to `http://127.0.0.1:8000` in `frontend/.env.local` for local `npm run dev`).
 
-**Prywatne przepisy użytkowników nie są zwracane przez te endpointy.** To nie zastępuje mechanizmu uwierzytelniania. Import JSON, CRUD przepisów, spiżarnia i rekomendacje przez API są na później.
+## Main API Endpoints
 
-## Lokalny start (z katalogu App/)
+All application endpoints require an authenticated user (except `/api/auth/register/`, `/api/auth/login/`, and `/healthz`).
 
-Trzy terminale:
-
-```bash
-# Terminal 1: PostgreSQL (już działający kontener można pozostawić)
-docker compose -f database/compose.yml up -d
-
-# Terminal 2: Django
-cd backend
-uv run python manage.py check
-uv run python manage.py runserver 127.0.0.1:8000
-
-# Terminal 3: Next.js
-cd frontend
-npm run dev
-```
-
-Otwórz `http://127.0.0.1:8000/api/recipes/` — oczekiwany JSON z `results` i `count`.
-Otwórz `http://localhost:3000/recipes` — lista z Django. Jeśli `results: []`, połączenie może działać poprawnie: baza nie ma jeszcze zaimportowanych przepisów. Możesz dodać testowy rekord przez Django Admin.
-
-Next.js wykonuje żądania na **serwerze**, dlatego nie wymaga tu CORS. Opcjonalny plik `frontend/.env.local` z `DJANGO_API_BASE_URL=http://127.0.0.1:8000` jest ignorowany przez Git. Po zmianie env uruchom ponownie Next.js.
-
-## Testy
-
-```bash
-cd backend
-uv run python manage.py test recipes
-uv run python manage.py check
-
-cd ../frontend
-npm run lint
-npm run build
-```
-
-Jeśli `npm run lint` nie istnieje w `package.json`, użyj `npx eslint .`.
-
-## Środowisko produkcyjne
-
-`127.0.0.1` jest wyłącznie na potrzeby lokalnego uruchamiania. W produkcji podaj adres Django dostępny z serwera Next.js przez zmienną `DJANGO_API_BASE_URL` (bez `NEXT_PUBLIC_`). Dodanie POST/PUT/DELETE, cookies/sesji, uprawnień i ochrony CSRF wymaga osobnego etapu integracji.
+- `POST /api/auth/register/`, `POST /api/auth/login/`, `POST /api/auth/logout/` — authentication
+- `GET /api/recipes/`, `GET /api/recipes/suggestions/`, `GET /api/recipes/<id>/` — public cookbook recipes (search, `meal_type`, `letter`, pagination)
+- `GET/POST /api/pantry/`, `PATCH/DELETE /api/pantry/<id>/`, `GET /api/pantry/ingredients/` — pantry batches
+- `GET /api/products/lookup/?ean=...` — barcode lookup (Open Food Facts + local catalog)
+- `GET /api/recommendations/` — ranked dinner recommendations (`count`, `include`, `exclude`)
+- `GET/POST /api/planned-meals/`, `PATCH/DELETE /api/planned-meals/<id>/` — meal plan CRUD
+- `GET /api/shopping/`, `POST /api/shopping/plan/`, `POST /api/shopping/purchase/` — computed shopping list
+- `GET/PUT /api/profile/`, `GET /api/profile/features/`, `GET/POST /api/profile/feature-prefs/`, `DELETE /api/profile/feature-prefs/<id>/` — user settings & dietary preferences

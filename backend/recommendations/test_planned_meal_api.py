@@ -1,25 +1,31 @@
-"""Planned meal CRUD against the demo user."""
+"""Planned meal CRUD against an authenticated user."""
 from datetime import timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase, override_settings
+from django.test import Client, TestCase
 from django.utils import timezone
+from rest_framework.authtoken.models import Token
 
 from recipes.models import BaseUnit, Ingredient, Recipe, RecipeItem
-from users.demo import demo_user
 from users.models import UserSettings
 from .models import PlannedMeal
 
 
-@override_settings(LTC_DEMO_MODE=True)
 class PlannedMealApiTests(TestCase):
     @classmethod
     def setUpTestData(cls):
+        cls.user = get_user_model().objects.create_user(
+            email='planner@example.com', password='testpassword123',
+        )
+        cls.token = Token.objects.create(user=cls.user)
         cls.ham = Ingredient.objects.create(canonical_name='szynka', base_unit=BaseUnit.GRAM)
         cls.recipe = Recipe.objects.create(name='Kanapka', base_servings=1)
         RecipeItem.objects.create(recipe=cls.recipe, ingredient=cls.ham, amount=100)
         cls.other_recipe = Recipe.objects.create(name='Zupa', base_servings=2)
+
+    def setUp(self):
+        self.client = Client(headers={'Authorization': f'Token {self.token.key}'})
 
     def create(self, **data):
         return self.client.post(
@@ -55,7 +61,7 @@ class PlannedMealApiTests(TestCase):
         self.assertFalse(PlannedMeal.objects.exists())
 
     def test_create_defaults(self):
-        UserSettings.objects.create(user=demo_user(), default_servings=3)
+        UserSettings.objects.create(user=self.user, default_servings=3)
         body = self.create().json()
         self.assertEqual(body['servings'], 3)
         self.assertEqual(body['planned_for'], timezone.localdate().isoformat())
@@ -91,7 +97,7 @@ class PlannedMealApiTests(TestCase):
         self.assertEqual(empty.status_code, 400)
 
     def test_other_users_and_private_recipes_are_hidden(self):
-        other = get_user_model().objects.create_user(username='someone-else')
+        other = get_user_model().objects.create_user(email='someone-else@example.com', password='testpassword123')
         foreign = PlannedMeal.objects.create(user=other, recipe=self.recipe, planned_for=timezone.localdate())
         self.assertEqual(self.client.get('/api/planned-meals/').json(), [])
         self.assertEqual(self.client.get(f'/api/planned-meals/{foreign.pk}/').status_code, 404)
@@ -100,7 +106,6 @@ class PlannedMealApiTests(TestCase):
         self.assertEqual(self.create(recipe_id=private.pk).status_code, 404)
 
 
-@override_settings(LTC_DEMO_MODE=False)
-class PlannedMealDisabledTests(TestCase):
-    def test_demo_disabled(self):
-        self.assertEqual(self.client.get('/api/planned-meals/').status_code, 403)
+class PlannedMealAuthTests(TestCase):
+    def test_unauthenticated_returns_401(self):
+        self.assertEqual(self.client.get('/api/planned-meals/').status_code, 401)

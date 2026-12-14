@@ -1,0 +1,79 @@
+---
+title: Let Them Cook - Domain Model
+config:
+  layout: elk
+  class:
+    hideEmptyMembersBox: true
+  themeVariables:
+    fontSize: 20px
+---
+
+classDiagram
+    direction TB
+
+    class User {
+        +email: string
+        +default_servings: int
+        +measurement_system: string
+    }
+
+    class IngredientFeature {
+        +name: string
+        +kind: string
+    }
+
+    class PantryItem {
+        +amount: decimal
+        +status: string
+        +expires_at: datetime
+    }
+
+    class Product {
+        +full_name: string
+        +ean: string
+        +package_amount: string
+        +normalised_amount: float
+    }
+
+    class Ingredient {
+        +canonical_name: string
+        +base_unit: string
+    }
+
+    class Category {
+        +name: string
+        +meal_type: string
+    }
+
+    class Recipe {
+        +name: string
+        +base_servings: int
+        +steps: list~string~
+    }
+
+    class RecipeItem {
+        +amount: decimal
+        +amount_max: decimal
+        +quantity_note: string
+        +alternative_group: string
+        +is_optional: bool
+    }
+
+    class PlannedMeal {
+        +planned_for: date
+        +servings: int
+        +status: string
+    }
+
+    User "1" -- "0..*" PantryItem : owns
+    PantryItem "0..*" -- "1" Product : stocked as
+    Product "0..*" -- "1" Ingredient : maps to
+    User "0..*" -- "0..*" Ingredient : blocks
+    User "0..*" -- "0..*" IngredientFeature : prefers (level)
+    Ingredient "0..*" -- "0..*" IngredientFeature : has
+    User "1" -- "0..*" PlannedMeal : plans
+    PlannedMeal "0..*" -- "1" Recipe : uses
+    Recipe "1" *-- "1..*" RecipeItem : contains
+    RecipeItem "0..*" -- "1" Ingredient : requires
+    Recipe "0..*" -- "0..1" Category : belongs to
+    Category "0..*" -- "0..1" Category : parent

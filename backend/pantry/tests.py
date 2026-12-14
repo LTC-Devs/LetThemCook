@@ -2,34 +2,108 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
 
+from pantry.models import PantryItem
 from products.models import Product
-from recipes.models import Ingredient
-from .models import PantryItem
+from recipes.models import BaseUnit, Ingredient
+
+User = get_user_model()
 
 
-class PantryTests(TestCase):
-    def test_batches_and_expiration_are_independent(self):
-        user = get_user_model().objects.create_user(username="chef", password="testpass")
-        milk = Ingredient.objects.create(name="milk")
-        today = timezone.localdate()
-        first = PantryItem.objects.create(user=user, ingredient=milk, quantity=Decimal("1.5"),
-                                          unit="l", expiry_date=today + timedelta(days=1))
-        second = PantryItem.objects.create(user=user, ingredient=milk, quantity=Decimal("1.0"),
-                                           unit="l", expiry_date=today + timedelta(days=5))
-        self.assertNotEqual(first.pk, second.pk)
-        self.assertEqual(user.pantry_items.count(), 2)
+class PantryAndProductTestCase(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            email="cook_user@example.com",
+            password="testpassword123",
+        )
 
-    def test_stock_can_refer_to_barcode_product(self):
-        user = get_user_model().objects.create_user(username="user", password="testpass")
-        ingredient = Ingredient.objects.create(name="yogurt")
-        product = Product.objects.create(name="Yogurt natural", ean="12345678", ingredient=ingredient)
-        entry = PantryItem(user=user, product=product, quantity=Decimal("2"), unit="szt.")
-        entry.full_clean()
-        entry.save()
-        self.assertEqual(entry.product.ingredient, ingredient)
-        with self.assertRaises(ValidationError):
-            PantryItem(user=user, quantity=Decimal("1")).full_clean()
+    def test_create_and_retrieve_product_and_pantry_item(self):
+        # base ingredient
+        milk_ingredient = Ingredient.objects.create(
+            canonical_name="Mleko",
+            base_unit=BaseUnit.MILLILITER,
+        )
+
+        # shop product
+        milk_product = Product.objects.create(
+            ingredient=milk_ingredient,
+            ean="5900820001234",
+            full_name="Mleko Mlekovita 3.2% 1L",
+            package_amount="1L",
+            normalised_amount=1000.0,
+        )
+
+        # adding pantryitem
+        expiry = timezone.now() + timedelta(days=7)
+        item = PantryItem.objects.create(
+            user=self.user,
+            product=milk_product,
+            amount=Decimal("1000.0"),
+            status=PantryItem.Status.AVAILABLE,
+            expires_at=expiry,
+        )
+
+        # retrieving from pantry
+        retrieved_item = PantryItem.objects.get(id=item.id)
+        self.assertEqual(retrieved_item.user, self.user)
+        self.assertEqual(retrieved_item.amount, Decimal("1000.0"))
+        self.assertEqual(retrieved_item.status, PantryItem.Status.AVAILABLE)
+        self.assertEqual(retrieved_item.expires_at, expiry)
+
+        # reference verification
+        self.assertEqual(retrieved_item.product.full_name, "Mleko Mlekovita 3.2% 1L")
+        self.assertEqual(retrieved_item.product.ean, "5900820001234")
+        self.assertEqual(retrieved_item.product.normalised_amount, 1000.0)
+        self.assertEqual(retrieved_item.product.ingredient.canonical_name, "Mleko")
+        self.assertEqual(retrieved_item.product.ingredient.base_unit, "ml")
+
+        # user and product verification
+        self.assertIn(retrieved_item, self.user.pantry_items.all())
+        self.assertIn(retrieved_item, milk_product.pantry_items.all())
+
+    def test_generic_product_uniqueness_and_editing(self):
+        ingredient = Ingredient.objects.create(
+            canonical_name="Cukier",
+            base_unit=BaseUnit.GRAM,
+        )
+
+        # adding generic product (not tied to specific storebought item details)
+        generic_product = Product.objects.create(
+            ingredient=ingredient,
+            ean="",
+            full_name="Cukier",
+            package_amount="1kg",
+            normalised_amount=1000.0,
+        )
+        self.assertEqual(Product.objects.filter(ingredient=ingredient, ean="").count(), 1)
+
+        # adding another generic product should violate constraint
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Product.objects.create(
+                    ingredient=ingredient,
+                    ean="",
+                    full_name="Inny Cukier (ogólny)",
+                    package_amount="500g",
+                    normalised_amount=500.0,
+                )
+
+        # editing the generic product
+        generic_product.full_name = "Cukier biały (ogólny)"
+        generic_product.package_amount = "500g"
+        generic_product.normalised_amount = 500.0
+        generic_product.save()
+
+        # adding product with details
+        branded_product = Product.objects.create(
+            ingredient=ingredient,
+            ean="5901234567890",
+            full_name="Cukier Królewski 1kg",
+            package_amount="1kg",
+            normalised_amount=1000.0,
+        )
+        self.assertEqual(Product.objects.filter(ingredient=ingredient).count(), 2)
+        self.assertEqual(branded_product.ingredient, ingredient)

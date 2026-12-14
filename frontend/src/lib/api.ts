@@ -86,7 +86,7 @@ function pickBestMealPerDate(meals: PlannedMeal[]): Map<string, PlannedMeal> {
   return byDate;
 }
 
-// --- DEMO USER PLACEHOLDER (Django has no auth/session endpoints yet) ---
+// --- SESSION ---
 
 export async function fetchUserSession(): Promise<UserSession> {
   const [token, email] = await Promise.all([getAuthToken(), getAuthEmail()]);
@@ -112,13 +112,18 @@ export async function fetchRecommendations(
 export async function fetchRecipeList(
   query = "",
   page = 1,
-  mealType = ""
+  mealType = "",
+  letter = ""
 ): Promise<RecipeListResponse> {
   const params = new URLSearchParams({ page: String(Math.max(1, page)) });
   const cleanMealType = mealType.trim();
+  const cleanLetter = letter.trim().slice(0, 1);
 
   if (VALID_MEAL_TYPES.has(cleanMealType)) {
     params.set("meal_type", cleanMealType);
+  }
+  if (/^\p{L}$/u.test(cleanLetter)) {
+    params.set("letter", cleanLetter.toLocaleUpperCase("pl-PL"));
   }
   if (query.trim()) {
     params.set("q", query.trim().slice(0, 100));
@@ -287,12 +292,16 @@ async function enrichMealsToHomeSlots(
   householdSize: number,
   pantryOverride?: PantryItem[]
 ): Promise<PlannedHomeMeal[]> {
-  const recipeIds = [...new Set(orderedMeals.filter((m) => m.status !== "completed").map((m) => m.recipe_id))];
+  const recipeIds = [
+    ...new Set(orderedMeals.filter((m) => m.status !== "completed").map((m) => m.recipe_id)),
+  ];
   const [pantry, details, scores] = await Promise.all([
     pantryOverride ? Promise.resolve(pantryOverride) : fetchPantryItems(),
     Promise.all(orderedMeals.map((m) => fetchRecipeDetail(m.recipe_id))),
     recipeIds.length
-      ? fetchDjango<RecommendationResponse>(`/api/recommendations/?count=${recipeIds.length}&include=${recipeIds.join(",")}`)
+      ? fetchDjango<RecommendationResponse>(
+          `/api/recommendations/?count=${recipeIds.length}&include=${recipeIds.join(",")}`
+        )
           .then((response) => response.results)
           .catch(() => [])
       : Promise.resolve([]),
@@ -333,7 +342,10 @@ async function enrichMealsToHomeSlots(
       ingredients,
       missing_ingredients_count: missingCount,
       score: meal.status !== "completed" ? scoresById.get(meal.recipe_id)?.score : undefined,
-      score_breakdown: meal.status !== "completed" ? scoresById.get(meal.recipe_id)?.score_breakdown : undefined,
+      score_breakdown:
+        meal.status !== "completed"
+          ? scoresById.get(meal.recipe_id)?.score_breakdown
+          : undefined,
       target_date: meal.planned_for,
       status: meal.status,
       servings: meal.servings,

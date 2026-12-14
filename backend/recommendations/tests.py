@@ -2,63 +2,70 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
 
-from pantry.models import PantryItem
-from recipes.models import Allergen, Diet, Ingredient, Recipe, RecipeItem
-from users.models import UserPreferences
-from .models import CookingHistory, PlannedMeal, PlannedMeal, RecipeFeedback
-from .orm_bridge import recommend_from_database
+from recipes.models import BaseUnit, Ingredient, IngredientFeature, Recipe, RecipeItem
+from users.models import UserFeaturePref, UserSettings
+from .models import PlannedMeal, RecipeRating
 
 
 class RecommendationsORMTests(TestCase):
     def setUp(self):
-        self.user = get_user_model().objects.create_user(username="chef", password="testpass")
-        self.pref = UserPreferences.objects.create(user=self.user)
+        self.user = get_user_model().objects.create_user(
+            email="chef@example.com", password="testpass"
+        )
+        self.settings = UserSettings.objects.create(user=self.user, default_servings=2)
 
-    def _recipe(self, title, ingredient, status=Recipe.ParsingStatus.VERIFIED):
-        recipe = Recipe.objects.create(title=title, parsing_status=status)
-        RecipeItem.objects.create(recipe=recipe, position=1, ingredient=ingredient)
+    def _recipe(self, name, ingredient):
+        recipe = Recipe.objects.create(name=name, base_servings=2)
+        RecipeItem.objects.create(recipe=recipe, ingredient=ingredient, amount=Decimal("100"))
         return recipe
 
-    def test_bridge_recommends_only_verified_safe_recipes(self):
-        tomato = Ingredient.objects.create(name="tomato")
-        peanut = Ingredient.objects.create(name="peanuts")
-        allergy = Allergen.objects.create(name="peanuts")
-        peanut.allergens.add(allergy)
-        self.pref.allergies.add(allergy)
-        vegan = Diet.objects.create(name="vegan")
-        self.pref.required_diets.add(vegan)
+    def test_feature_preferences_and_recipe_ingredients(self):
+        tomato = Ingredient.objects.create(canonical_name="tomato", base_unit=BaseUnit.GRAM)
+        peanut = Ingredient.objects.create(canonical_name="peanuts", base_unit=BaseUnit.GRAM)
+        allergy = IngredientFeature.objects.create(name="peanuts", kind=IngredientFeature.Kind.ALLERGEN)
+        vegan = IngredientFeature.objects.create(name="vegan", kind=IngredientFeature.Kind.DIET)
+
+        peanut.features.add(allergy)
+        tomato.features.add(vegan)
+        UserFeaturePref.objects.create(user=self.user, feature=allergy, level=UserFeaturePref.Level.ALLERGY)
+        UserFeaturePref.objects.create(user=self.user, feature=vegan, level=UserFeaturePref.Level.PREFER)
 
         safe = self._recipe("Tomato soup", tomato)
-        safe.diets.add(vegan)
         unsafe = self._recipe("Nut paste", peanut)
-        unsafe.diets.add(vegan)
-        raw = self._recipe("Unreviewed tomato", tomato, Recipe.ParsingStatus.RAW)
-        raw.diets.add(vegan)
-        incomplete = Recipe.objects.create(title="Unlinked OCR", parsing_status=Recipe.ParsingStatus.VERIFIED)
-        RecipeItem.objects.create(recipe=incomplete, raw_text="garlic or onions")
-        incomplete.diets.add(vegan)
-        PantryItem.objects.create(user=self.user, ingredient=tomato, quantity=Decimal("1"),
-                                  expiry_date=timezone.localdate() + timedelta(days=1))
 
-        results = recommend_from_database(self.user)
-        self.assertEqual([item.recipe.id for item in results], [safe.id])
-        self.assertNotIn(unsafe.id, [r.recipe.id for r in results])
-        self.assertNotIn(raw.id, [r.recipe.id for r in results])
-        self.assertNotIn(incomplete.id, [r.recipe.id for r in results])
+        self.assertIn(vegan, safe.items.get().ingredient.features.all())
+        self.assertIn(allergy, unsafe.items.get().ingredient.features.all())
+        self.assertEqual(self.user.feature_preferences.count(), 2)
 
-    def test_feedback_cooking_history_and_mealplan(self):
-        tomato = Ingredient.objects.create(name="tomato")
+    def test_recipe_rating_and_planned_meal_status_history(self):
+        tomato = Ingredient.objects.create(canonical_name="tomato", base_unit=BaseUnit.GRAM)
         recipe = self._recipe("Tomato soup", tomato)
-        RecipeFeedback.objects.create(user=self.user, recipe=recipe, value=RecipeFeedback.Value.LIKE)
-        CookingHistory.objects.create(user=self.user, recipe=recipe, cooked_at=timezone.now())
-        today = timezone.localdate()
-        plan = PlannedMeal.objects.create(user=self.user, start_date=today, end_date=today+timedelta(days=7))
-        planned = PlannedMeal.objects.create(plan=plan, recipe=recipe, planned_for=today, servings=2)
-        self.assertEqual(self.user.recipe_feedback.count(), 1)
-        self.assertEqual(self.user.cooking_history.count(), 1)
-        self.assertEqual(plan.meals.get().pk, planned.pk)
-        self.assertEqual([r.recipe.id for r in recommend_from_database(self.user)], [recipe.id])
-        self.assertEqual(recommend_from_database(self.user, excluded_recipe_ids={recipe.id}), [])
+
+        rating = RecipeRating.objects.create(
+            user=self.user, recipe=recipe, rating=RecipeRating.Value.LIKE
+        )
+        self.assertEqual(self.user.recipe_ratings.get(), rating)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                RecipeRating.objects.create(
+                    user=self.user, recipe=recipe, rating=RecipeRating.Value.DISLIKE
+                )
+
+        today = timezone.localdate() + timedelta(days=1)
+        planned = PlannedMeal.objects.create(
+            user=self.user,
+            recipe=recipe,
+            planned_for=today,
+            servings=self.settings.default_servings,
+            status=PlannedMeal.Status.PLANNED,
+        )
+        planned.status = PlannedMeal.Status.COMPLETED
+        planned.save()
+
+        self.assertEqual(self.user.planned_meals.get().status, PlannedMeal.Status.COMPLETED)
+        self.assertGreaterEqual(planned.status_events.count(), 2)

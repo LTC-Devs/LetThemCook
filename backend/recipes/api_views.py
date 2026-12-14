@@ -33,6 +33,8 @@ def _decimal(value):
 @extend_schema(
     parameters=[
         OpenApiParameter("q", OpenApiTypes.STR, required=False, description="Szukana fraza (nazwa przepisu lub składnika)"),
+        OpenApiParameter("meal_type", OpenApiTypes.STR, required=False, description="Typ posiłku"),
+        OpenApiParameter("letter", OpenApiTypes.STR, required=False, description="Pierwsza litera nazwy przepisu"),
         OpenApiParameter("page", OpenApiTypes.INT, required=False, description="Numer strony"),
     ],
     responses={200: OpenApiTypes.OBJECT},
@@ -48,6 +50,15 @@ def recipe_list(request):
     meal_type = request.GET.get("meal_type", "")
     if meal_type in Category.MealType.values:
         recipes = recipes.filter(category__meal_type=meal_type)
+
+    letter = request.GET.get("letter", "").strip()
+    if letter:
+        first_char = letter[0]
+        if first_char.isalpha():
+            recipes = recipes.filter(
+                Q(name__startswith=first_char.upper())
+                | Q(name__startswith=first_char.lower())
+            ).order_by("name", "id")
 
     query = request.GET.get("q", "").strip()[:100]
     if query:

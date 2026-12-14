@@ -24,8 +24,10 @@ import {
 } from "@/lib/api";
 import {
   convertToBaseUnit,
+  formatNumber,
   formatQuantity,
   getDisplayUnit,
+  getMaxManualAmount,
 } from "@/lib/formatters";
 import {
   loadManualShoppingItems,
@@ -40,6 +42,7 @@ import type {
 } from "@/lib/types";
 
 const TOAST_DURATION_MS = 4000;
+const BLOCKED_NUMBER_KEYS = new Set(["e", "E", "+", "-"]);
 
 interface ToastState {
   id: number;
@@ -77,6 +80,10 @@ export default function ShoppingClient({
   const [modalError, setModalError] = useState("");
 
   const userInitial = user?.first_name ? user.first_name.charAt(0) : "U";
+
+  const maxManualAmount = selectedIngredient
+    ? getMaxManualAmount(selectedIngredient.unit, measurementSystem)
+    : 100000;
 
   useEffect(() => {
     setManualItems(loadManualShoppingItems());
@@ -137,15 +144,33 @@ export default function ShoppingClient({
     );
   };
 
+  const handleAmountChange = (raw: string) => {
+    if (/[eE+-]/.test(raw)) return;
+    if (raw.length > 10) return;
+    setAmountInput(raw);
+    if (modalError) setModalError("");
+  };
+
   const handleAddManual = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedIngredient) {
       setModalError("Wybierz składnik z katalogu.");
       return;
     }
-    const parsedDisplay = Number(amountInput.replace(",", "."));
-    if (!parsedDisplay || parsedDisplay <= 0) {
+
+    const normalized = amountInput.trim().replace(",", ".");
+    const parsedDisplay = Number(normalized);
+    if (!normalized || !Number.isFinite(parsedDisplay) || parsedDisplay <= 0) {
       setModalError("Podaj poprawną ilość większą od zera.");
+      return;
+    }
+
+    const limit = getMaxManualAmount(selectedIngredient.unit, measurementSystem);
+    if (parsedDisplay > limit) {
+      const unitLabel = getDisplayUnit(selectedIngredient.unit, measurementSystem);
+      setModalError(
+        `Maksymalna ilość dla tego składnika to ${formatNumber(limit)} ${unitLabel}.`
+      );
       return;
     }
 
@@ -528,24 +553,42 @@ export default function ShoppingClient({
                   catalog={catalog}
                   measurementSystem={measurementSystem}
                   selectedId={selectedIngredient?.id ?? null}
-                  onSelect={(ing) => setSelectedIngredient(ing)}
+                  onSelect={(ing) => {
+                    setSelectedIngredient(ing);
+                    if (modalError) setModalError("");
+                  }}
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-[#4A423D] mb-1.5">
-                  Ilość (
-                  {selectedIngredient
-                    ? getDisplayUnit(selectedIngredient.unit, measurementSystem)
-                    : "jedn."}
-                  )
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-[#4A423D]">
+                    Ilość (
+                    {selectedIngredient
+                      ? getDisplayUnit(selectedIngredient.unit, measurementSystem)
+                      : "jedn."}
+                    )
+                  </label>
+                  {selectedIngredient && (
+                    <span className="text-[11px] font-medium text-[#8C837C]">
+                      Maks. {formatNumber(maxManualAmount)}{" "}
+                      {getDisplayUnit(selectedIngredient.unit, measurementSystem)}
+                    </span>
+                  )}
+                </div>
                 <input
                   type="number"
+                  inputMode="decimal"
                   step="any"
                   min="0.01"
+                  max={maxManualAmount}
                   value={amountInput}
-                  onChange={(e) => setAmountInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (BLOCKED_NUMBER_KEYS.has(e.key)) {
+                      e.preventDefault();
+                    }
+                  }}
+                  onChange={(e) => handleAmountChange(e.target.value)}
                   placeholder="np. 500"
                   className="w-full bg-[#FDFBF7] border border-[#E5DFD6] rounded-xl px-3.5 py-2.5 text-sm text-[#2D2623] focus:outline-none focus:border-[#C24B36]"
                 />
