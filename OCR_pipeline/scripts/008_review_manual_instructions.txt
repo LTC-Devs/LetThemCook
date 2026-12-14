@@ -1,0 +1,17 @@
+Step 8 by hand, instead of running 008_review.py.
+
+Copy output/007_numbers.json to output/008_review.json and correct the recipes in it by hand, with the scanned book
+open next to it. Then run step 9 and the rest. Don't run 008_review.py afterwards, it overwrites the file.
+
+The file is a list of recipes in book order. The ones the earlier steps weren't sure about have a non-empty "review"
+list saying what looked wrong, e.g. "same number as recipe 53" or "title differs from index". Step 9 prints how many
+are flagged and how many numbers from the index have no recipe.
+
+Go through the flagged recipes and make "number", "title", "ingredients" (one line per item, as in the book) and
+"instructions" match the book, then empty "review". Delete duplicates and anything that isn't a recipe; text from a
+chapter introduction can stay with "intro": true and ends up in the notes. If a recipe is in the wrong category, set
+"heading". Missing recipes are typed in from the scan and put in their place in the list, with "sub" set to the
+heading they are under. Step 9 flags recipes without a number, ingredients or instructions; if that is how the book
+has it, add "reviewed": true.
+
+Run step 9 again until it shows 0 missing and 0 to review.
