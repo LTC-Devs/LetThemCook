@@ -5,6 +5,7 @@ Main repository for the app's code
 
 - `backend/` — Django, ORM, migrations recommendations algorithms
 - `frontend/` — frontend React/Next.js
+- `OCR_pipeline/` — everything needed to get the book into the DB, barring manual review and corrections
 - `docs/` — documentation, including database schemas
 
 ## Run locally
